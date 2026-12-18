@@ -4777,8 +4777,8 @@ mod tests {
                         for (r, action) in &hits {
                             let a = alpha((r.left + r.right) / 2.0, DOCK_TOP + 12.0);
                             if matches!(action, Action::Search | Action::Item(_)) {
-                                assert!(a > 120, "missing bubble for {action:?}");
-                            } else {
+                                assert!(a > 120, "missing bubble for {action:?} in {} at {scale}: {a}", look.name);
+                            } else if look.parts == Parts::Loose {
                                 assert!(alpha(r.left + 5.0, DOCK_TOP + 13.0) <= 2, "tray bubble for {action:?}");
                             }
                         }

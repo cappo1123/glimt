@@ -3998,167 +3998,7 @@ float3 flutedLight(float2 p, float wide) {
     return color + max(ring(p), 0) * 0.20;
 }
 
-// ---------- Aero ----------
-
-/// A soap bubble at `c` with radius `r`. Its colours are added to what lies behind it, and `w` dims that a little.
-float4 bubble(float2 p, float2 c, float r) {
-    float2 d = (p - c) / r;
-    float l = length(d);
-    if (l > 1.03) return 0;
-    float soft = 1.5 / (size.y * r);
-    float inside = smoothstep(1 + soft, 1 - soft, l);
-    float angle = atan2(d.y, d.x);
-    // A thin film shows colours that change around it, strongest at its edge.
-    float3 film = 0.5 + 0.5 * cos(6.2832 * (l * 1.4 + angle * 0.18 + float3(0.0, 0.33, 0.67)));
-    float3 color = lerp(1.0, film, 0.55) * (pow(l, 8) * 0.85 + 0.03) * inside;
-    color += smoothstep(1 - soft * 2, 1, l) * inside * 0.5; // the sharp outline
-    // The sky and windows mirrored in it: a bright curve at the upper left, a weaker one at the lower right, and a spot of the sun.
-    float arc = smoothstep(0.07, 0.0, abs(length(d - float2(0.10, -0.10)) - 0.78)) * smoothstep(0.1, 0.9, -d.x * 0.6 + d.y);
-    float low = smoothstep(0.06, 0.0, abs(length(d + float2(0.10, -0.10)) - 0.80)) * smoothstep(0.2, 0.9, d.x * 0.6 - d.y);
-    color += (arc * 0.85 + low * 0.35) * inside + smoothstep(0.16, 0.08, length(d - float2(-0.42, 0.50))) * 0.9;
-    return float4(color, 0.07 * inside);
-}
-
-/// A sky of the early two thousands: deep blue above, light at the ground, white heaps of cloud and a sun that shines like a star.
-float3 aeroSky(float2 p, float wide, float horizon, float2 sun) {
-    float3 color = lerp(hex(0x8ad6f8), hex(0x0b55c8), pow(saturate((p.y - horizon) / (1.05 - horizon)), 0.75));
-    float2 s = p - sun;
-    float r = length(s), angle = atan2(s.y, s.x);
-    color += hex(0xffffff) * (exp(-r * 26) * 1.3 + exp(-r * 6) * 0.30);
-    float rays = pow(abs(cos(angle * 2 + 0.3)), 90) + 0.55 * pow(abs(cos(angle * 2 + 1.085)), 160) + 0.25 * pow(abs(cos(angle * 7 + time * 0.05)), 30);
-    color += hex(0xffffff) * rays * exp(-r * 5.5) * 0.85;
-    float2 middle = float2(wide * 0.5, 0.45);
-    for (int k = 0; k < 3; k++) { // the reflections of the sun in a lens
-        float2 ghost = sun + (middle - sun) * (0.22 + 0.16 * k);
-        float size_ = 0.012 + 0.010 * k;
-        color += hex(0xd6f0ff) * smoothstep(size_, size_ * 0.6, length(p - ghost)) * 0.14;
-    }
-    // A bank of heaped clouds along the ground, and small ones high up.
-    float x = p.x + time * 0.004;
-    float heap = horizon + 0.10 + 0.34 * smoothstep(0.28, 0.74, clouds(float2(x * 0.9 + 3.1, 1.7), 3));
-    float puff = clouds(float2(x * 2.4, p.y * 3.2), 6), above = clouds(float2(x * 2.4 + 0.03, p.y * 3.2 + 0.10), 6);
-    float body = smoothstep(-0.015, 0.05, heap - p.y + 0.26 * (puff - 0.5));
-    float lit = saturate(0.55 + (puff - above) * 7 + (p.y - horizon) * 1.5);
-    color = lerp(color, lerp(hex(0x9dbfe0), hex(0xffffff), smoothstep(0.15, 0.85, lit)), body * 0.98);
-    float high = smoothstep(0.58, 0.66, clouds(float2(x * 2.6 + 9, p.y * 6.5), 5)) * smoothstep(0.62, 0.74, p.y) * smoothstep(1.0, 0.85, p.y);
-    return lerp(color, hex(0xf6fbff), high * 0.9);
-}
-
-/// A meadow under the sky: fresh green, lighter far away, with stripes where it has been cut and blades close by.
-float3 aeroGrass(float2 p, float ground) {
-    float down = saturate((ground - p.y) / ground);
-    float3 color = lerp(hex(0xb8e24e), hex(0x3e9a18), pow(down, 0.7));
-    color *= 0.94 + 0.08 * sin(p.x * 9 + p.y * 30 + 1.3) * (1 - down * 0.5);
-    float blades = noise(float2(p.x * (240 + 700 * down), p.y * (60 + 90 * down))), fine = noise(float2(p.x * 1300, p.y * 210));
-    color *= 0.84 + 0.26 * lerp(blades, fine, 0.4) * (0.4 + 0.6 * down);
-    return color + hex(0xf6ffb0) * 0.12 * exp(-down * 9);
-}
-
-/// Trees along the edge of the meadow, round and lit from above.
-float3 aeroTrees(float3 color, float2 p, float ground) {
-    float crowns = clouds(float2(p.x * 7, 3.2), 5), tall = ground + 0.030 + 0.050 * crowns + 0.012 * noise(float2(p.x * 48, 2));
-    float leaf = clouds(float2(p.x * 40, p.y * 40), 4);
-    float3 tree = lerp(hex(0x1f5f14), hex(0x8cce3c), saturate((p.y - ground) / (tall - ground) * 0.9 + 0.35 * (leaf - 0.45)));
-    return lerp(color, tree, smoothstep(0.0012, -0.0012, p.y - tall) * step(ground - 0.004, p.y));
-}
-
-/// Towers of glass far away, which mirror the sky.
-float3 aeroCity(float3 color, float2 p, float wide, float ground, float from, float to) {
-    for (int i = 0; i < 13; i++) {
-        float h = hash(float2(i, 41)), g = hash(float2(i, 77));
-        float x0 = wide * lerp(from, to, (i + 0.5 * g) / 13), half_ = 0.011 + 0.014 * h;
-        float tall = ground + 0.10 + 0.24 * h * h + 0.06 * g, spire = (h > 0.72) ? 0.05 * g + 0.03 : 0;
-        float side = (p.x - x0) / half_;
-        float top = tall + spire * saturate(1 - abs(side) * 3.5) - 0.012 * abs(side) * step(0.5, g);
-        if (abs(side) < 1 && p.y < top && p.y > ground - 0.01) {
-            float3 glass = lerp(hex(0xd8e8f4), hex(0x3f6488), saturate(0.45 + 0.50 * side + 0.20 * sin(p.y * 40 + i)));
-            glass *= 0.92 + 0.10 * step(0.5, frac((p.y - ground) * 160)) * step(0.15, frac(side * 3 + 0.5));
-            glass = lerp(glass, hex(0xffffff), 0.35 * smoothstep(0.65, 1.0, side)); // the sunny edge
-            color = lerp(glass, hex(0xcfe6f6), 0.10 + 0.20 * (1 - h)); // the air in between
-        }
-    }
-    return color;
-}
-
-/// A sunny meadow with towers of glass and bubbles that drift in the wind. They move away from the pointer, and a click lets loose many small ones.
-float3 aero(float2 p, float wide) {
-    const float horizon = 0.37;
-    float ground = horizon - 0.006 + 0.012 * sin(p.x * 1.6 + 0.4);
-    float3 color = aeroSky(p, wide, horizon, float2(wide * 0.86, 0.86));
-    color = aeroCity(color, p, wide, ground, 0.60, 0.98);
-    color = aeroTrees(color, p, ground);
-    if (p.y < ground) color = aeroGrass(p, ground);
-    for (int b = 0; b < 14; b++) {
-        float seed = hash(float2(b, 5)), other = hash(float2(b, 9));
-        float r = (b < 10 ? 0.025 + 0.075 * seed * seed : 0.006 + 0.012 * seed);
-        float go = time * (0.006 + 0.010 * other) + seed * 7;
-        float2 c = float2(frac(go * 0.35 + other) * (wide + 0.4) - 0.2, 0.22 + 0.66 * frac(go * 0.5 + seed * 3) + 0.03 * sin(time * 0.4 + b));
-        if (b >= 10) { // the small ones come from where you click
-            float a = seed * 6.2832;
-            c = spot + float2(cos(a), sin(a)) * 0.08 * (1 - exp(-since * 3)) + float2(0.02 * sin(since * 3 + b), since * (0.10 + 0.08 * other));
-            r *= alive * smoothstep(3.0, 1.5, since);
-        }
-        float2 off = c - pointer;
-        c += alive * off / (length(off) + 0.02) * 0.06 * exp(-dot(off, off) * 20);
-        float4 one = bubble(p, c, max(r, 0.0001));
-        color = color * (1 - one.w) + one.rgb;
-    }
-    return color;
-}
-
-// ---------- stills: Frutiger Aero and cold light ----------
-
-/// Glossy bands of light that sweep over the picture, as in the desktops of Windows Vista.
-float3 swooshes(float2 p, float wide, float3 deep, float3 light_, float3 band) {
-    float2 glow_ = (p - float2(wide * 0.62, 0.40)) * float2(0.7, 1.2);
-    float3 color = lerp(deep, light_, exp(-dot(glow_, glow_) * 3.0));
-    for (int k = 0; k < 7; k++) {
-        float y = 0.36 + 0.05 * k + (0.16 - 0.012 * k) * sin(p.x * (1.15 + 0.07 * k) + 0.7 * k + 0.4) + 0.05 * sin(p.x * 3.1 + k);
-        float d = p.y - y, thick = 0.006 + 0.018 * hash(float2(k, 2));
-        float along = smoothstep(0.0, 0.5, p.x / wide) * smoothstep(1.05, 0.55, p.x / wide - 0.05 * k);
-        color += band * exp(-abs(d) / thick) * (0.20 + 0.30 * hash(float2(k, 7))) * along;
-        color += 1.0 * exp(-abs(d - thick * 0.6) / 0.0015) * 0.20 * along; // a thin gloss on each
-    }
-    return color;
-}
-
-/// Frutiger Aero: meadows, clear water, bubbles and glossy light, in six pictures.
-float3 aeroStill(float2 p, float wide, int n) {
-    float3 color;
-    if (n == 0 || n == 4) { // a meadow, with or without the towers
-        float horizon = n == 0 ? 0.34 : 0.30, ground = horizon - 0.006 + 0.014 * sin(p.x * 1.4 + n);
-        color = aeroSky(p, wide, horizon, float2(wide * (n == 0 ? 0.84 : 0.18), 0.84));
-        if (n == 0) color = aeroCity(color, p, wide, ground, 0.58, 0.97);
-        color = aeroTrees(color, p, ground);
-        if (p.y < ground) color = aeroGrass(p, ground);
-    } else if (n == 1 || n == 5) { // the sea seen through its surface, with the sky above it
-        const float surface = 0.50;
-        float wave = surface + 0.018 * sin(p.x * 7 + 1.0) + 0.010 * sin(p.x * 17 + 2.0);
-        if (p.y > wave) {
-            color = aeroSky(p, wide, surface, float2(wide * 0.20, 0.88));
-        } else {
-            float depth = saturate((wave - p.y) / wave);
-            color = lerp(hex(0x5fe0f0), hex(0x0a4f9a), pow(depth, 0.8));
-            float2 rip = p * float2(9, 15) + 0.6 * float2(noise(p * 4), noise(p * 4 + 5));
-            float web = pow(1 - abs(noise(rip) - noise(rip + 7)), 14);
-            color += hex(0xd8fff8) * web * 0.22 * (1 - depth);
-            float2 from = p - float2(wide * 0.20, 1.0);
-            color += hex(0xbff6ff) * pow(saturate(noise(float2(atan2(from.x, -from.y) * 9, 3)) * 1.3 - 0.3), 2) * (1 - depth) * 0.35;
-            color = lerp(color, hex(0xffffff), smoothstep(0.004, 0.0, wave - p.y) * 0.8); // the bright line of the surface
-        }
-        if (n == 5) color = lerp(color, color * float3(0.9, 1.05, 0.95), 0.5);
-    } else { // bands of light
-        color = n == 2 ? swooshes(p, wide, hex(0x0a3d26), hex(0x5fd06a), hex(0xc8ff7a)) : swooshes(p, wide, hex(0x062a6a), hex(0x2f9ff0), hex(0x9fe8ff));
-    }
-    // Bubbles over all of them.
-    for (int b = 0; b < 9; b++) {
-        float seed = hash(float2(b, n + 3)), other = hash(float2(b, n + 13));
-        float r = 0.02 + 0.09 * seed * seed;
-        float4 one = bubble(p, float2(wide * (0.08 + 0.84 * other), 0.18 + 0.72 * hash(float2(b, n + 23))), r);
-        color = color * (1 - one.w) + one.rgb;
-    }
-    return color;
-}
+// ---------- stills: cold light ----------
 
 /// Daylight through blinds on a cool wall: a quiet, cold light, as in an office early in the day.
 float3 coldLight(float2 p, float wide, int n) {
@@ -4395,48 +4235,44 @@ float4 picture(float4 at : SV_Position) : SV_Target {
 #elif SCENE == 48
     float3 color = flutedLight(p, wide);
 #elif SCENE == 49
-    float3 color = aero(p, wide);
-#elif SCENE == 50
     float3 color = stillRibbons(p, wide, (int)time);
-#elif SCENE == 51
+#elif SCENE == 50
     float3 color = mountains(p, wide, (int)time);
-#elif SCENE == 52
+#elif SCENE == 51
     float3 color = dunes(p, wide, (int)time);
-#elif SCENE == 53
+#elif SCENE == 52
     float3 color = limb(p, wide, (int)time);
-#elif SCENE == 54
+#elif SCENE == 53
     float3 color = fluted(p, wide, (int)time);
-#elif SCENE == 55
+#elif SCENE == 54
     float3 color = heights(p, wide, (int)time);
-#elif SCENE == 56
+#elif SCENE == 55
     float3 color = cubes(p, wide, (int)time);
-#elif SCENE == 57
+#elif SCENE == 56
     float3 color = paper(p, wide, (int)time);
-#elif SCENE == 58
+#elif SCENE == 57
     float3 color = balls(p, wide, (int)time);
-#elif SCENE == 59
+#elif SCENE == 58
     float3 color = meshGradient(p, wide, (int)time);
-#elif SCENE == 60
+#elif SCENE == 59
     float3 color = lake(p, wide, (int)time);
-#elif SCENE == 61
+#elif SCENE == 60
     float3 color = aboveClouds(p, wide, (int)time);
-#elif SCENE == 62
+#elif SCENE == 61
     float3 color = drapes(p, wide, (int)time);
-#elif SCENE == 63
+#elif SCENE == 62
     float3 color = petals(p, wide, (int)time);
-#elif SCENE == 64
+#elif SCENE == 63
     float3 color = rays(p, wide, (int)time);
-#elif SCENE == 65
+#elif SCENE == 64
     float3 color = rolling(p, wide, (int)time);
-#elif SCENE == 66
+#elif SCENE == 65
     float3 color = glassWave(p, wide, (int)time);
-#elif SCENE == 67
+#elif SCENE == 66
     float3 color = surge(p, wide, (int)time);
-#elif SCENE == 68
+#elif SCENE == 67
     float3 color = pixelLand(p, wide, (int)time);
-#elif SCENE == 69
-    float3 color = aeroStill(p, wide, (int)time);
-#elif SCENE == 70
+#elif SCENE == 68
     float3 color = coldLight(p, wide, (int)time);
 #endif
 #if SCENE == 0 || SCENE == 11

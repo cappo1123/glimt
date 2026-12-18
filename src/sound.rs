@@ -448,7 +448,7 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
         }
-        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" | "Aero" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
@@ -1081,19 +1081,6 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 (0..3).for_each(|k| m.bell(i as f32 * 10.0 + 2.5 + 2.8 * k as f32, hertz(chord[1 + k] + 12), 1.6, 0.3 + 0.2 * k as f32, 0.030));
             }
             m.room(0.92, 1.0);
-        }
-        // A sunny day: wind in the grass, birds, and bright chimes like a computer starting.
-        "Aero" => {
-            m.wide(171, (400.0, 5200.0), 0.3, 0.07);
-            for i in 0..18 {
-                let at = anywhere(i + 1100);
-                (0..3).for_each(|n| m.add(at + 0.12 * n as f32, 0.10, some(i, 172), move |t| (TAU * (2600.0 + 900.0 * n as f32 - 3000.0 * t) * t).sin() * (t * 20.0).min(1.0) * (1.0 - t / 0.10).max(0.0) * 0.026));
-            }
-            for (i, chord) in [[60, 64, 67, 72], [57, 64, 69, 72], [53, 60, 65, 69], [55, 62, 67, 71]].into_iter().enumerate() {
-                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.2 * k as f32, 0.028));
-                (0..4).for_each(|k| m.bell(i as f32 * 10.0 + 0.4 + 0.22 * k as f32, hertz(chord[k] + 24), 1.4, 0.2 + 0.2 * k as f32, 0.040));
-            }
-            m.room(0.88, 0.8);
         }
         // Birds, insects and dripping leaves in the morning mist.
         "Djungel" => {

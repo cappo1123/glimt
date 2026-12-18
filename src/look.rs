@@ -469,7 +469,7 @@ impl Look {
         let (wide, high) = (r.right - r.left, r.bottom - r.top);
         let radius = self.tile_radius.min(wide.min(high) / 2.0);
         let color = if front && self.front.a > 0.0 { self.front } else { self.tile };
-        if self.made == Made::Gloss && color.a > 0.0 {
+        if self.made == Made::Gloss && self.tiles != Tile::Bubble && color.a > 0.0 {
             if open {
                 g.sheen(r, 4.0, white(if front { 0.54 } else { 0.24 }), c(0x0e2e4c, 0.24), true);
                 g.glow_in(r, 4.0, ((r.left + r.right) * 0.5, r.bottom + 5.0), wide * 0.85, c(0x5bcaff, if front { 0.94 } else { 0.35 }));
