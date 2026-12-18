@@ -236,8 +236,8 @@ pub enum Setting {
     /// The next size of a widget.
     Size(Kind),
     Bin,
-    /// Opens or closes the list of the ways an icon can move, with its moving picture.
-    PlayMenu,
+    /// Opens or closes one of the lists on the page about icons, see `MENU_ICONS`, `MENU_TAP` and `MENU_PLAY`.
+    Menu(usize),
     Pace(usize),
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
@@ -290,7 +290,8 @@ pub enum Setting {
     SavePreset,
     NamePreset(usize),
     DropPreset(usize),
-    Deep,
+    /// How the icons look, a place in `ICON_LOOKS`.
+    IconLook(usize),
     DockSong,
     GameLoad,
     SkipAds,
@@ -451,6 +452,31 @@ pub struct Tap {
     pub t: f32,
 }
 
+/// What a click in the dock leaves behind it, at `x`, `y` from `t` 0 at the click to 1 when it is gone. `ink` is the colour of the words in the dock.
+fn tap_effect(g: &Gfx, tap: usize, x: f32, y: f32, t: f32, ink: &dyn Fn(f32) -> Color, light: Color) {
+    let (fade, circle) = (1.0 - t, |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r));
+    match tap {
+        1 => {
+            let r = 16.0 + 26.0 * t.sqrt(); // a drop of glass that spreads from under the icon, in the ink of the style so that it shows on light docks too
+            g.fill(circle(r), r, ink(0.2 * fade));
+            g.outline(circle(r), r, ink(0.6 * fade), 1.5);
+        }
+        2 => {
+            g.glow(x, y, 30.0 + 24.0 * t, Color { a: fade, ..light });
+            g.glow(x, y, 12.0, white(0.55 * fade)); // the hot middle
+        }
+        4 => {
+            for ring in [0.0, 0.2] {
+                let r = (t - ring).max(0.0) * 130.0;
+                if r > 0.0 {
+                    g.outline(circle(r), r, Color { a: 0.6 * fade, ..light }, 2.0);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The tile that shows that a program is on its way.
 pub struct Splash {
     pub icon: Option<ID2D1Bitmap>,
@@ -505,8 +531,8 @@ pub const WAVE_STEP: u32 = 40;
 
 pub struct App {
     pub state: State,
-    /// The list of the ways an icon can move is open in the settings, see `Setting::PlayMenu`.
-    pub play_open: bool,
+    /// Which list on the page about icons is open, 0 for none. See `Setting::Menu`.
+    pub list_open: usize,
     /// The moving icon in that list: how much it is lifted, how much it swings, and seconds since it started.
     pub preview: (Spring, Spring, f32),
     /// The open part of the advanced settings.
@@ -773,6 +799,12 @@ pub struct Back {
 pub const TAP_NAMES: [&str; crate::logic::TAPS] = ["Inget", "Glas", "Neon", "Studs", "Våg", "Ljus", "Svävar"];
 /// A light that follows the pointer over the dock and flares at a click.
 pub const SPOT: usize = 5;
+/// How the icons in the dock can look, see `State::icon_look`.
+pub const ICON_LOOKS: [&str; crate::logic::ICON_LOOKS] = ["Vanliga", "3D", "Glansiga", "Kalla", "Mjuka", "Med skugga"];
+/// The lists on the page about icons.
+pub const MENU_ICONS: usize = 1;
+pub const MENU_TAP: usize = 2;
+pub const MENU_PLAY: usize = 3;
 pub const PLAY_NAMES: [&str; PLAYS] = ["Växer", "Studsar", "Gungar", "Mac", "Inget", "Pulserar", "Skakar", "Snurrar", "Gelé"];
 const PLAY_ORDER: [usize; PLAYS] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 /// The height of that list.
@@ -919,7 +951,7 @@ impl App {
             naming: None,
             last_scene: 1,
             row: 0,
-            play_open: false,
+            list_open: 0,
             preview: (Spring::default(), Spring::default(), 0.0),
             adjusting: false,
             finding: String::new(),
@@ -977,10 +1009,10 @@ impl App {
         }
     }
 
-    /// The icon the dock shows, thick when the icons are 3D.
+    /// The icon the dock shows, in the look of `State::icon_look`.
     pub fn dock_icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
         let picture = self.icon_picture(g, path, size)?;
-        g.bitmap(&if self.state.deep { g.deep(&picture).unwrap_or(picture) } else { picture }).ok()
+        g.bitmap(&if self.state.icon_look > 0 { g.styled(&picture, self.state.icon_look).unwrap_or(picture) } else { picture }).ok()
     }
 
     pub fn icon(&self, g: &Gfx, path: &str, size: f32) -> Option<ID2D1Bitmap> {
@@ -1396,9 +1428,12 @@ impl App {
     fn button(&self, g: &Gfx, kind: Kind, hits: &mut Hits, area: Rect, text: &str, strong: bool, action: Option<Action>) {
         let on = action.is_some();
         let ink = |a: f32| if kind == Kind::Island { self.island_ink()(a) } else { white(a) };
-        let fill = if strong && on { tone(g.light, 1.0) } else { ink(if on && self.pointed(kind, &area) { 0.16 } else { 0.07 }) };
-        g.fill(area, 9.0, fill);
-        let color = if strong && on { INK } else { ink(if on { 0.95 } else { 0.4 }) };
+        let pointed = on && self.pointed(kind, &area);
+        let chosen = strong && on;
+        g.fill(area, 9.0, if chosen { tone(g.light, if pointed { 0.26 } else { 0.18 }) } else { ink(if pointed { 0.12 } else { 0.06 }) });
+        let frame = rect(area.left + 0.5, area.top + 0.5, area.right - area.left - 1.0, area.bottom - area.top - 1.0);
+        g.outline(frame, 8.5, if chosen { tone(g.light, 0.95) } else { ink(if pointed { 0.26 } else { 0.12 }) }, if chosen { 1.5 } else { 1.0 });
+        let color = ink(if chosen { 1.0 } else if on { 0.92 } else { 0.4 });
         // Symbols have their place in a part of Unicode that no text uses.
         if text.starts_with(|c| ('\u{E000}'..'\u{F8FF}').contains(&c)) { g.symbol(text, area, if area.right - area.left > 30.0 { 14.0 } else { 11.0 }, color) } else { g.text(text, area, 13.0, 600, Align::Center, color) }
         hits.extend(action.map(|a| (area, a)));
@@ -1542,27 +1577,7 @@ impl App {
                 g.glow(x, y, 64.0, Color { a: 0.35 + 0.45 * tap.map_or(0.0, |t| 1.0 - t.t), ..light });
             }
             let Some(Tap { x, y, t, .. }) = tap else { return };
-            let (fade, circle) = (1.0 - t, |r: f32| rect(x - r, y - r, 2.0 * r, 2.0 * r));
-            match self.state.tap {
-                1 => {
-                    let r = 16.0 + 26.0 * t.sqrt(); // a drop of glass that spreads from under the icon, in the ink of the style so that it shows on light docks too
-                    g.fill(circle(r), r, ink(0.2 * fade));
-                    g.outline(circle(r), r, ink(0.6 * fade), 1.5);
-                }
-                2 => {
-                    g.glow(x, y, 30.0 + 24.0 * t, Color { a: fade, ..light });
-                    g.glow(x, y, 12.0, white(0.55 * fade)); // the hot middle
-                }
-                4 => {
-                    for ring in [0.0, 0.2] {
-                        let r = (t - ring).max(0.0) * 130.0;
-                        if r > 0.0 {
-                            g.outline(circle(r), r, Color { a: 0.6 * fade, ..light }, 2.0);
-                        }
-                    }
-                }
-                _ => {}
-            }
+            tap_effect(g, self.state.tap, x, y, t, &ink, light);
         });
         let mut hits = vec![];
         let mut label: Option<(f32, &str)> = None;
@@ -2642,23 +2657,36 @@ impl App {
                 }
                 let area = row(t("Bakom ikonerna"), [t("Det som hör till dockstilen"), t("En cirkel där du pekar"), t("En fyrkant där du pekar"), t("Ingenting alls")][state.behind()]);
                 self.choice(g, &mut hits, area, &[t("Stilens"), t("Cirkel"), t("Fyrkant"), t("Inget")], state.behind(), Setting::Behind);
-                let area = row(t("3D-ikoner"), t("Tjockare ikoner med ljus och skugga"));
-                self.switch(g, &mut hits, area, state.deep, Setting::Deep);
-                let area = row(t("När du klickar i dockan"), t("Hur dockan svarar"));
-                self.choice(g, &mut hits, area, &TAP_NAMES.map(t), state.tap, Setting::Tap);
-                let area = row(t("När du pekar på en ikon"), t("Klicka för att se alla och prova dem"));
-                let open = rect(area.right - 160.0, area.top + 10.0, 160.0, 32.0);
-                self.button(g, Kind::Settings, &mut hits, open, t(PLAY_NAMES[state.play]), self.play_open, Some(Action::Set(Setting::PlayMenu)));
-                g.symbol(if self.play_open { "\u{E70E}" } else { "\u{E70D}" }, rect(open.right - 26.0, open.top, 20.0, 32.0), 10.0, if self.play_open { INK } else { white(0.8) });
-                if self.play_open {
-                    let plate = rect(left, top.replace(top.get() + PICKER + GAP), r.right - left, PICKER);
+                // Three lists that open below their rows, each with a picture of what is chosen.
+                let list = |hits: &mut Hits, which: usize, name: &str, detail: &str, chosen: &str| {
+                    let area = row(name, detail);
+                    self.dropdown(g, hits, rect(area.right - 180.0, area.top + 10.0, 180.0, 32.0), chosen, self.list_open == which, Setting::Menu(which));
+                };
+                let picker = |hits: &mut Hits, names: &[(usize, &str)], chosen: usize, setting: fn(usize) -> Setting, picture: &dyn Fn(Rect)| {
+                    let high = (names.len().div_ceil(3) as f32 * 38.0 + 22.0).max(PICKER);
+                    let plate = rect(left, top.replace(top.get() + high + GAP), r.right - left, high);
                     g.fill(plate, 11.0, white(0.05));
-                    self.play_picture(g, rect(plate.left + 12.0, plate.top + 12.0, PICKER - 24.0, PICKER - 24.0));
-                    let (names, wide) = (plate.left + PICKER, (r.right - left - PICKER - 12.0) / 3.0);
-                    for (n, play) in PLAY_ORDER.into_iter().enumerate() {
-                        let place = rect(names + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
-                        self.button(g, Kind::Settings, &mut hits, place, t(PLAY_NAMES[play]), state.play == play, Some(Action::Set(Setting::Play(play))));
+                    picture(rect(plate.left + 12.0, plate.top + (high - PICKER) / 2.0 + 12.0, PICKER - 24.0, PICKER - 24.0));
+                    let (first, wide) = (plate.left + PICKER, (r.right - left - PICKER - 12.0) / 3.0);
+                    for (n, (value, name)) in names.iter().enumerate() {
+                        let place = rect(first + (n % 3) as f32 * wide, plate.top + 14.0 + (n / 3) as f32 * 38.0, wide - 8.0, 32.0);
+                        self.button(g, Kind::Settings, hits, place, name, *value == chosen, Some(Action::Set(setting(*value))));
                     }
+                };
+                list(&mut hits, MENU_ICONS, t("Ikonernas utseende"), t("Hur apparna ser ut i dockan"), t(ICON_LOOKS[state.icon_look]));
+                if self.list_open == MENU_ICONS {
+                    let names: Vec<_> = ICON_LOOKS.iter().enumerate().map(|(i, name)| (i, t(name))).collect();
+                    picker(&mut hits, &names, state.icon_look, Setting::IconLook, &|stage| self.icons_picture(g, stage));
+                }
+                list(&mut hits, MENU_TAP, t("När du klickar i dockan"), t("Hur dockan svarar"), t(TAP_NAMES[state.tap]));
+                if self.list_open == MENU_TAP {
+                    let names: Vec<_> = TAP_NAMES.iter().enumerate().map(|(i, name)| (i, t(name))).collect();
+                    picker(&mut hits, &names, state.tap, Setting::Tap, &|stage| self.tap_picture(g, stage));
+                }
+                list(&mut hits, MENU_PLAY, t("När du pekar på en ikon"), t("Klicka för att se alla och prova dem"), t(PLAY_NAMES[state.play]));
+                if self.list_open == MENU_PLAY {
+                    let names: Vec<_> = PLAY_ORDER.iter().map(|play| (*play, t(PLAY_NAMES[*play]))).collect();
+                    picker(&mut hits, &names, state.play, Setting::Play, &|stage| self.play_picture(g, stage));
                 }
             }
             page::ISLAND => {
@@ -2800,6 +2828,59 @@ impl App {
     }
 
     /// An icon, with nothing behind it, that the pointer comes to again and again, with the chosen way to move.
+    /// A piece of a dock with three of its apps, for the pictures in the settings: the plate, and where each icon sits.
+    fn small_dock(&self, g: &Gfx, stage: Rect) -> [Rect; 3] {
+        let (middle, size) = ((stage.top + stage.bottom) / 2.0, 30.0);
+        g.fill(rect(stage.left - 2.0, middle - 25.0, stage.right - stage.left + 4.0, 50.0), 16.0, Color { r: 0.07, g: 0.08, b: 0.11, a: 0.85 });
+        let step = (stage.right - stage.left) / 3.0;
+        std::array::from_fn(|i| rect(stage.left + step * (i as f32 + 0.5) - size / 2.0, middle - size / 2.0, size, size))
+    }
+
+    fn small_icon(&self, g: &Gfx, i: usize, place: Rect) {
+        match self.items.get(i).and_then(|item| item.big.as_ref().or(item.icon.as_ref())) {
+            Some(icon) => g.icon(icon, place),
+            None => g.symbol("\u{E7C3}", place, 18.0, white(0.9)),
+        }
+    }
+
+    /// Three apps as they look in the dock right now.
+    fn icons_picture(&self, g: &Gfx, stage: Rect) {
+        for (i, place) in self.small_dock(g, stage).into_iter().enumerate() {
+            self.small_icon(g, i, place);
+        }
+    }
+
+    /// A click on the middle one, again and again.
+    fn tap_picture(&self, g: &Gfx, stage: Rect) {
+        let places = self.small_dock(g, stage);
+        let t = ((self.preview.2 - 0.25) / 1.2).clamp(0.0, 1.0);
+        let middle = |r: Rect| ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let (x, y) = middle(places[1]);
+        let light = tone(g.light, 1.0);
+        if self.state.tap == SPOT {
+            g.glow(x + 34.0 * (self.preview.2 * 2.6).sin(), y, 40.0, Color { a: 0.55, ..light });
+        }
+        let clicked = self.preview.2 > 0.25 && t < 1.0;
+        g.clipped(rect(stage.left - 2.0, y - 25.0, stage.right - stage.left + 4.0, 50.0), || if clicked { tap_effect(g, self.state.tap, x, y, t, &white, light) });
+        for (i, place) in places.into_iter().enumerate() {
+            let fade = if clicked { 1.0 - t } else { 0.0 };
+            let place = match self.state.tap {
+                3 if i == 1 => {
+                    let squash = 1.0 - 0.24 * (1.0 - t).powi(2) * (t * 10.0).cos() * fade.signum();
+                    let (w, h) = ((place.right - place.left) * squash, (place.bottom - place.top) * squash);
+                    rect((place.left + place.right - w) / 2.0, (place.top + place.bottom - h) / 2.0, w, h)
+                }
+                6 => {
+                    let wave = (t * std::f32::consts::PI).sin() * fade.signum();
+                    let (dx, dy) = if i == 1 { (0.0, -8.0 * wave) } else { ((i as f32 - 1.0) * 5.0 * wave, 0.0) };
+                    rect(place.left + dx, place.top + dy, place.right - place.left, place.bottom - place.top)
+                }
+                _ => place,
+            };
+            self.small_icon(g, i, place);
+        }
+    }
+
     fn play_picture(&self, g: &Gfx, stage: Rect) {
         let size = (stage.right - stage.left) / (3.4 * ICON);
         // The icon rests in the middle of its place.
@@ -2830,6 +2911,7 @@ impl App {
                 return Some(Back { settings: vec![Look(s.look), Behind(s.behind())], worn: None });
             }
             Look(_) => Some(Look(s.look)),
+            IconLook(_) => Some(IconLook(s.icon_look)),
             Behind(_) => Some(Behind(s.behind())),
             Play(_) => Some(Play(s.play)),
             Tap(_) => Some(Tap(s.tap)),
@@ -2857,7 +2939,7 @@ impl App {
         }
         match setting {
             // A switch goes back when it is pressed once more.
-            Field | Deep | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
+            Field | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
             Size(kind) => Some(Back { settings: vec![Size(kind); 2], worn: None }), // there are three sizes
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
@@ -2878,7 +2960,7 @@ impl App {
         match self.tab {
             page::DOCK => switches(&[(s.wide != plain.wide, Wide(plain.wide)), (s.hide_dock || !s.keep_dock, Aside(2)), (s.place != plain.place, Place(plain.place)), (s.dock != plain.dock, Dock(plain.dock)), (s.full_dock, FullDock)]),
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
-            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.deep, Deep), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
+            page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
             page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
@@ -2964,6 +3046,16 @@ impl App {
         self.selection.filter(|s| s.1 == setting).map(|(from, _, t)| (from, t * t * (3.0 - 2.0 * t)))
     }
 
+    /// A closed list: what is chosen, and an arrow that shows that more opens below.
+    fn dropdown(&self, g: &Gfx, hits: &mut Hits, place: Rect, chosen: &str, open: bool, setting: Setting) {
+        let pointed = self.pointed(Kind::Settings, &place);
+        g.fill(place, 9.0, white(if open { 0.10 } else if pointed { 0.09 } else { 0.06 }));
+        g.outline(place, 9.0, if open { tone(g.light, 0.85) } else { white(if pointed { 0.26 } else { 0.14 }) }, if open { 1.5 } else { 1.0 });
+        g.text(chosen, rect(place.left + 14.0, place.top, place.right - place.left - 44.0, place.bottom - place.top), 13.0, 600, Align::Left, white(0.95));
+        g.symbol(if open { "\u{E70E}" } else { "\u{E70D}" }, rect(place.right - 30.0, place.top, 20.0, place.bottom - place.top), 10.0, white(0.8));
+        hits.push((place, Action::Set(setting)));
+    }
+
     fn switch(&self, g: &Gfx, hits: &mut Hits, area: Rect, on: bool, setting: Setting) {
         let track = rect(area.right - 42.0, area.top + (SETTING - 24.0) / 2.0, 42.0, 24.0);
         let bright = if self.pointed(Kind::Settings, &area) { 0.22 } else { 0.14 };
@@ -2985,42 +3077,31 @@ impl App {
         self.segments(g, hits, &controls, setting(chosen), 12.5);
     }
 
-    /// The hit areas touch. The track and the moving selection share a centre and a constant inset.
+    /// Choices as words in a row. The chosen one is bright with a line under it, which slides to the next one chosen; the one pointed at gets a faint line.
     fn segments(&self, g: &Gfx, hits: &mut Hits, controls: &[(Rect, &str, Setting)], chosen: Setting, size: f32) {
-        let track = Rect { right: controls.last().unwrap().0.right, ..controls[0].0 };
-        let radius = (track.bottom - track.top) / 2.0;
-        g.fill(track, radius, white(0.075));
-        let target = controls.iter().find(|c| c.2 == chosen).unwrap_or(&controls[0]).0;
-        let mut active = target;
+        let line = |place: Rect, name: &str| {
+            let wide = (g.width(name, size, 600) + 10.0).min(place.right - place.left - 6.0);
+            rect((place.left + place.right - wide) / 2.0, place.bottom - 5.0, wide, 3.0)
+        };
+        let target = controls.iter().find(|c| c.2 == chosen).unwrap_or(&controls[0]);
+        let mut under = line(target.0, target.1);
         if let Some((from, progress)) = self.selected_from(chosen)
-            && let Some((old, ..)) = controls.iter().find(|c| c.2 == from)
+            && let Some(old) = controls.iter().find(|c| c.2 == from)
         {
-            active.left = old.left + (target.left - old.left) * progress;
-            active.right = old.right + (target.right - old.right) * progress;
+            let before = line(old.0, old.1);
+            under.left = before.left + (under.left - before.left) * progress;
+            under.right = before.right + (under.right - before.right) * progress;
         }
-        let pill = rect(active.left + 2.5, track.top + 2.5, active.right - active.left - 5.0, radius * 2.0 - 5.0);
-        // Keep the hover flush against the selection, with no second rounded button between the labels.
-        if let Some((place, ..)) = controls.iter().find(|c| c.2 != chosen && self.pointed(Kind::Settings, &c.0)) {
-            let mut hover = *place;
-            if place.right == target.left { hover.right += radius; }
-            if place.left == target.right { hover.left -= radius; }
-            g.clipped_round(track, radius, || g.fill(hover, 0.0, white(0.085)));
-        }
-        g.fill(pill, radius - 2.5, tone(g.light, 1.0));
         for &(place, name, setting) in controls {
-            let label = |color| g.text(name, place, size, 600, Align::Center, color);
-            if place.left < active.right && place.right > active.left {
-                if active.left != target.left || active.right != target.right {
-                    label(white(0.92));
-                    g.clipped_round(pill, radius - 2.5, || label(INK));
-                } else {
-                    label(INK);
-                }
-            } else {
-                label(white(if self.pointed(Kind::Settings, &place) { 1.0 } else { 0.84 }));
+            let (is_chosen, pointed) = (setting == chosen, self.pointed(Kind::Settings, &place));
+            if pointed && !is_chosen {
+                g.fill(line(place, name), 1.5, white(0.24));
             }
+            let color = white(if is_chosen { 1.0 } else if pointed { 0.92 } else { 0.62 });
+            g.text(name, Rect { bottom: place.bottom - 4.0, ..place }, size, if is_chosen { 600 } else { 500 }, Align::Center, color);
             hits.push((place, Action::Set(setting)));
         }
+        g.fill(under, 1.5, tone(g.light, 1.0));
     }
 
     fn near_rows(&self) -> usize {
@@ -4873,11 +4954,17 @@ mod tests {
         assert!(app.found_settings().is_empty());
         app.finding.clear();
         // The list of the ways to move, and the advanced settings, open, in the style of the dock.
-        (app.tab, app.play_open, app.state.play, app.preview.0) = (page::ICONS, true, 7, Spring::resting(1.0));
+        (app.tab, app.list_open, app.state.play, app.preview.0) = (page::ICONS, MENU_PLAY, 7, Spring::resting(1.0));
         app.preview.1 = Spring::resting(0.12);
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-rorelser.png");
         assert_eq!(hits.iter().filter(|h| matches!(h, Action::Set(Setting::Play(_)))).count(), PLAYS);
-        (app.play_open, app.state.play) = (false, 0);
+        for (menu, name) in [(MENU_ICONS, "ikonlook"), (MENU_TAP, "klick")] {
+            app.list_open = menu;
+            app.preview.2 = 0.5;
+            let hits = draw(&app, &g, Kind::Settings, &format!("glimt-installningar-{name}.png"));
+            assert!(hits.contains(&Action::Set(if menu == MENU_TAP { Setting::Tap(4) } else { Setting::IconLook(5) })));
+        }
+        (app.list_open, app.state.play) = (0, 0);
         // Start and the settings in the style of the dock, for every style that has one for them.
         for (i, look) in LOOKS.iter().enumerate() {
             (app.state.look, app.tab) = (i, page::COLOUR);
@@ -5145,7 +5232,7 @@ mod tests {
         for look in 0..LOOKS.len() {
             app.state.look = look;
             if look == rows {
-                app.state.deep = true;
+                app.state.icon_look = 1;
                 app.load_pins(&g, 1.0);
                 app.set_windows(&g, 1.0, &[(HWND(7 as _), r"C:\Windows\explorer.exe".into())], HWND(7 as _));
             }
@@ -5183,7 +5270,7 @@ mod tests {
             }
         }
         (app.state.place, app.state.wide) = (0, 0);
-        (app.state.look, app.state.deep, app.pointer, app.room) = (0, false, before.0, before.1);
+        (app.state.look, app.state.icon_look, app.pointer, app.room) = (0, 0, before.0, before.1);
         (app.player, app.grow) = (true, 1.0);
         let hits = draw(&app, &g, Kind::Island, "glimt-o-spelare.png");
         assert!([Action::Source, Action::Seek, Action::Media(Command::Toggle)].iter().all(|a| hits.contains(a)));
