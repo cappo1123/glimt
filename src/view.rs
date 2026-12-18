@@ -2607,10 +2607,10 @@ impl App {
                 self.switch(g, &mut hits, area, state.full_dock, Setting::FullDock);
             }
             page::LOOK => {
-                let (gap, high) = (8.0, 64.0);
+                let (gap, high) = (8.0, 56.0);
                 let wide = (r.right - left + gap) / LOOKS_WIDE as f32;
                 for (group, name) in look::GROUPS.into_iter().enumerate() {
-                    let y = top.get() - 6.0 + group as f32 * (high + 24.0);
+                    let y = top.get() - 8.0 + group as f32 * (high + 21.0);
                     g.text(t(name), rect(left + 2.0, y, 300.0, 18.0), 12.0, 600, Align::Left, white(0.75));
                     for (n, (i, look)) in LOOKS.iter().enumerate().filter(|l| l.1.group == group).enumerate() {
                         let card = rect(left + n as f32 * wide, y + 20.0, wide - gap, high);

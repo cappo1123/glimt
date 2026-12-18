@@ -443,12 +443,12 @@ fn answers(scene: usize) -> Answers {
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(81 + pentatonic(k)), 0.45, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (250.0, 1500.0, 0.50))
         }
-        "Silke" | "Band" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" => {
+        "Silke" | "Band" | "Veck" | "Pappersvågor" | "Impasto" | "Glaskulor" | "Räfflat ljus" => {
             hits.iter().for_each(|&(at, k)| [50, 57, 62, 66].into_iter().enumerate().for_each(|(n, note)| m.pluck(at + 0.05 * n as f32, hertz(note + [0, 5, -3, 7][k]), 0.8, 0.3 + 0.13 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.pluck(at, hertz(74 + pentatonic(k)), 0.35, 0.5, 0.06));
             ((0.88, 0.8), 4.0, (500.0, 2600.0, 0.42))
         }
-        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" => {
+        "Eldflugor" | "Sommaräng" | "Blomman" | "Drömträdet" | "Pixelträdgård" | "Höstdal" | "Pixelfall" | "Aero" => {
             hits.iter().for_each(|&(at, k)| (0..5).for_each(|n| m.bell(at + 0.085 * n as f32, hertz(79 + pentatonic(k + n)), 0.35, 0.2 + 0.15 * n as f32, 0.09)));
             grains.iter().for_each(|&(at, k)| m.bell(at, hertz(91 + pentatonic(k)), 0.2, 0.5, 0.07));
             ((0.84, 0.6), 9.0, (700.0, 2400.0, 0.16))
@@ -1072,6 +1072,28 @@ fn make(scene: usize) -> Vec<[i16; 2]> {
                 m.add(i as f32 * SECONDS as f32 / 32.0, 0.6, some(i, 155), move |t| (TAU * hertz(note) * t).sin().signum() * (t * 200.0).min(1.0) * (-t * 6.5).exp() * 0.016);
             }
             m.room(0.8, 0.5);
+        }
+        // A quiet room with glass in the windows: soft, cold chords and a light hum.
+        "Räfflat ljus" => {
+            m.noise(161, (120.0, 380.0), 1.2, 0.6, 0.10);
+            for (i, chord) in [[45, 57, 64, 71], [43, 55, 62, 69], [41, 57, 60, 67], [40, 55, 62, 67]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 15.0, hertz(note), 0.15 + 0.22 * k as f32, if k == 0 { 0.030 } else { 0.040 }));
+                (0..3).for_each(|k| m.bell(i as f32 * 10.0 + 2.5 + 2.8 * k as f32, hertz(chord[1 + k] + 12), 1.6, 0.3 + 0.2 * k as f32, 0.030));
+            }
+            m.room(0.92, 1.0);
+        }
+        // A sunny day: wind in the grass, birds, and bright chimes like a computer starting.
+        "Aero" => {
+            m.wide(171, (400.0, 5200.0), 0.3, 0.07);
+            for i in 0..18 {
+                let at = anywhere(i + 1100);
+                (0..3).for_each(|n| m.add(at + 0.12 * n as f32, 0.10, some(i, 172), move |t| (TAU * (2600.0 + 900.0 * n as f32 - 3000.0 * t) * t).sin() * (t * 20.0).min(1.0) * (1.0 - t / 0.10).max(0.0) * 0.026));
+            }
+            for (i, chord) in [[60, 64, 67, 72], [57, 64, 69, 72], [53, 60, 65, 69], [55, 62, 67, 71]].into_iter().enumerate() {
+                chord.into_iter().enumerate().for_each(|(k, note)| m.pad(i as f32 * 10.0, 14.0, hertz(note), 0.2 + 0.2 * k as f32, 0.028));
+                (0..4).for_each(|k| m.bell(i as f32 * 10.0 + 0.4 + 0.22 * k as f32, hertz(chord[k] + 24), 1.4, 0.2 + 0.2 * k as f32, 0.040));
+            }
+            m.room(0.88, 0.8);
         }
         // Birds, insects and dripping leaves in the morning mist.
         "Djungel" => {
