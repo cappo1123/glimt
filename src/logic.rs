@@ -417,6 +417,8 @@ pub struct State {
     pub pace: usize,
     /// What shows while a program starts: only its icon, the icon with its name, or both on a tile of glass.
     pub opening: usize,
+    /// How a window flies to and from the dock, a place in `shell::FLIGHTS`.
+    pub flight: usize,
     /// What a click in the dock does, see `view::TAP_NAMES`.
     pub tap: usize,
     /// 0 for a dock that floats, or a lying one from one end of the screen to the other like the taskbar of Windows: 1 with the apps at the left, 2 with them in the middle.
@@ -464,6 +466,8 @@ pub struct State {
     pub countdown: (u16, u16),
     /// Size of each widget that is not normal, as a place in `view::WIDGET_SIZES`.
     pub sizes: BTreeMap<String, usize>,
+    /// The look of each widget's card that is not the style's, a place in `view::WIDGET_LOOKS`.
+    pub widget_looks: BTreeMap<String, usize>,
     /// For a live wallpaper by its name: its speed, its light, the turn of its colours, if it is mirrored and if it is drawn in letters, see `wallpaper::look_of`.
     pub scene_looks: BTreeMap<String, [usize; 5]>,
     /// Place in `lang::LANGUAGES`.
@@ -494,7 +498,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
+        State { positions: BTreeMap::new(), hidden: Kind::ASKED_FOR.iter().map(|kind| kind.name().into()).collect(), change: 0, paused: false, windows_taskbar: false, plain_windows: false, wallpaper: String::new(), colour: 0, glass: 1, dock: 1, place: 0, no_tiles: false, no_hover: false, locked: BTreeSet::new(), volume: 6, no_effects: false, plain_desktop: false, still: false, no_field: false, full_dock: false, square: false, look: 0, play: 0, pace: 1, night: 0, night_strength: 1, opening: 0, flight: 0, tap: 0, wide: 0, panels: 1, corners: 1, style_all: true, match_style: false, clock: 1, dock_song: false, game_load: false, skip_ads: false, tiles: false, shelf: vec![], mine: String::new(), presets: vec![], used: BTreeMap::new(), sound: false, icon_look: 0, no_wheel: false, no_bin: false, cities: [0, 1, 2, 3], countdown: (1, 1), sizes: BTreeMap::new(), widget_looks: BTreeMap::new(), scene_looks: BTreeMap::new(), language: 0, no_game_island: false, no_news: false, no_work: false, keep_dock: true, hide_dock: false, no_apps: false, away: BTreeSet::new(), no_desktop_icons: false, windows_start: false, icons: BTreeMap::new(), before: BTreeMap::new(), pins: None, trail: Trail::new(0) }
     }
 
     /// One fact per line. Unknown or damaged lines are skipped, so a bad file can never stop the start.
@@ -545,6 +549,7 @@ impl State {
                 "play" => state.play = rest.parse().unwrap_or(0).min(PLAYS - 1),
                 "pace" => state.pace = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(1),
                 "opening" => state.opening = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "flight" => state.flight = rest.parse().ok().filter(|n| *n < crate::shell::FLIGHTS).unwrap_or(0),
                 "tap" => state.tap = rest.parse().ok().filter(|n| *n < TAPS).unwrap_or(0),
                 "wide" => wide = rest.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "bar" => bar = rest.parse().ok().filter(|n| *n <= 2),
@@ -580,8 +585,13 @@ impl State {
                     }
                 }
                 "size" => {
-                    if let Some((size @ 0..=2, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
+                    if let Some((size @ 0..=4, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
                         state.sizes.insert(name.into(), size);
+                    }
+                }
+                "widget_look" => {
+                    if let Some((look @ 1..=3, name)) = rest.split_once(' ').and_then(|(n, name)| Some((n.parse::<usize>().ok()?, name))) {
+                        state.widget_looks.insert(name.into(), look);
                     }
                 }
                 "cities" => {
@@ -658,14 +668,14 @@ impl State {
         const KEYS: &[&str] = &[
             "wallpaper", "clock", "colour", "glass", "dock", "place", "look", "play", "no_field", "square", "deep", "icon_look",
             "no_hover", "dock_song", "bar", "full_dock", "keep_dock", "auto_dock", "hide_dock", "no_tiles", "no_apps",
-            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "tap",
+            "no_bin", "corners", "panels", "plain_panels", "match_style", "pace", "still", "opening", "flight", "tap",
         ];
         let part = |name: &str| Kind::WIDGETS.iter().chain(&[Kind::Island]).any(|kind| kind.name() == name);
         let text = self.to_text();
         let look = text.lines().filter(|line| match line.split_once(' ').unwrap_or((line, "")) {
             ("position", rest) => rest.splitn(3, ' ').nth(2).is_some_and(part),
             ("hidden" | "shown" | "locked", name) => part(name),
-            ("size", rest) => rest.split_once(' ').is_some_and(|(_, name)| part(name)),
+            ("size" | "widget_look", rest) => rest.split_once(' ').is_some_and(|(_, name)| part(name)),
             ("scene_look", rest) => rest.splitn(6, ' ').nth(5) == Some(self.wallpaper.as_str()),
             (key, _) => KEYS.contains(&key),
         });
@@ -678,9 +688,18 @@ impl State {
         worn.split('\t').any(|line| line.starts_with("bar "))
     }
 
+    /// Settings that came after desktops could be saved. A desktop saved before one of them leaves it as it is.
+    pub const LATER: &[&str] = &["opening", "tap", "flight"];
+
+    /// Whether a saved desktop has this setting of `LATER` in it.
+    pub fn has(worn: &str, key: &str) -> bool {
+        worn.split('\t').any(|line| line.split(' ').next() == Some(key))
+    }
+
     pub fn matches_desktop(saved: &str, current: &str) -> bool {
         if Self::includes_layout(saved) {
-            return saved == current;
+            let missing: Vec<_> = Self::LATER.iter().filter(|key| !Self::has(saved, key)).collect();
+            return current.split('\t').filter(|line| !missing.iter().any(|key| line.split(' ').next() == Some(**key))).eq(saved.split('\t'));
         }
         let older = current.split('\t').filter(|line| matches!(line.split(' ').next().unwrap_or(""),
             "position" | "hidden" | "shown" | "picture" | "wallpaper" | "clock" | "colour" | "glass" | "dock" |
@@ -742,13 +761,16 @@ impl State {
         for (name, worn) in &self.presets {
             text += &format!("preset {name}\t{worn}\n");
         }
-        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
+        for (word, value) in [("clock", self.clock), ("colour", self.colour), ("glass", self.glass), ("dock", self.dock), ("place", self.place), ("volume", self.volume), ("change", self.change), ("pace", self.pace), ("opening", self.opening), ("flight", self.flight), ("tap", self.tap), ("bar", self.wide), ("night", self.night), ("night_strength", self.night_strength), ("panels", self.panels), ("corners", self.corners)] {
             text += &format!("{word} {value}\n");
         }
         text += &format!("cities {}\n", self.cities.map(|c| c.to_string()).join(" "));
         text += &format!("countdown {} {}\n", self.countdown.0, self.countdown.1);
         for (name, size) in &self.sizes {
             text += &format!("size {size} {name}\n");
+        }
+        for (name, look) in &self.widget_looks {
+            text += &format!("widget_look {look} {name}\n");
         }
         for (name, [speed, light, hue, mirror, letters]) in &self.scene_looks {
             text += &format!("scene_look {speed} {light} {hue} {mirror} {letters} {name}\n");
@@ -870,6 +892,53 @@ pub const TWEAKS: [Tweak; 4] = [
     Tweak { id: "capture", name: "Stoppa spelinspelning i bakgrunden", detail: "Mer kraft till spelet, men Xbox Game Bar kan inte spela in", values: &[(r"System\GameConfigStore", "GameDVR_Enabled", 0), (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)] },
 ];
 
+/// Which box on the desktop a file belongs in: 0 apps, 1 folders, 2 documents and everything else, 3 pictures and video.
+pub fn box_of(name: &str, folder: bool) -> usize {
+    if folder {
+        return 1;
+    }
+    let end = name.rsplit_once('.').map_or(String::new(), |(_, end)| end.to_lowercase());
+    match end.as_str() {
+        "lnk" | "url" | "exe" | "appref-ms" => 0,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "avif" | "svg" | "tif" | "tiff" | "mp4" | "mov" | "mkv" | "avi" | "webm" | "wmv" => 3,
+        _ => 2,
+    }
+}
+
+/// The first line of a desktop shared as a file, so that other files are not taken for one.
+const SHARED: &str = "Glimt desktop 1";
+
+/// A saved desktop as a file to give to someone else.
+pub fn shared_desktop(name: &str, worn: &str) -> String {
+    format!("{SHARED}\n{name}\n{}\n", worn.replace('\t', "\n"))
+}
+
+/// The name and look of a shared desktop. Anything else, or a file that is far too large, gives None.
+pub fn read_shared(text: &str) -> Option<(String, String)> {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines().map(str::trim_end);
+    if text.len() > 64 * 1024 || lines.next()? != SHARED {
+        return None;
+    }
+    let name: String = lines.next()?.chars().filter(|c| !c.is_control()).take(40).collect();
+    let worn = lines.filter(|line| !line.is_empty() && !line.chars().any(char::is_control)).collect::<Vec<_>>().join("\t");
+    // Parsed and written again, so only what Glimt knows comes in.
+    let look = State::from_worn(&worn).0.worn(worn.split('\t').find_map(|line| line.strip_prefix("picture ")));
+    Some((if name.trim().is_empty() { "?".into() } else { name }, look))
+}
+
+/// The version in GitHub's answer about the newest release.
+pub fn tag_of(answer: &str) -> Option<String> {
+    let rest = &answer[answer.find("\"tag_name\"")? + 10..];
+    let rest = &rest[rest.find('"')? + 1..];
+    Some(rest[..rest.find('"')?].to_string()).filter(|tag| !tag.is_empty() && tag.len() < 30)
+}
+
+/// Whether a version such as v0.6.0 comes after this one, such as 0.5.2.
+pub fn is_newer(tag: &str, this: &str) -> bool {
+    let numbers = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    numbers(tag) > numbers(this)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,9 +952,9 @@ mod tests {
         assert_eq!(trail.totals(20261217), [(1, 10), (0, 3)]);
         assert!(trail.totals(20261218).is_empty());
         assert!(State::parse(&State { no_bin: true, ..State::new() }.to_text()).no_bin);
-        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
+        let changed = State::parse(&State { scene_looks: BTreeMap::from([("Svart hål".into(), [2, 0, 5, 1, 1])]), pace: 2, opening: 2, flight: 3, tap: 4, wide: 2, night: 1, night_strength: 2, panels: 0, corners: 2, style_all: false, play: 8, colour: 18, ..State::new() }.to_text());
         assert_eq!(changed.scene_looks.get("Svart hål"), Some(&[2, 0, 5, 1, 1]));
-        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.tap, changed.wide), (1, 2, 2, 4, 2));
+        assert_eq!((changed.night, changed.night_strength, changed.opening, changed.flight, changed.tap, changed.wide), (1, 2, 2, 3, 4, 2));
         assert!(State::parse(&State { match_style: true, ..State::new() }.to_text()).match_style);
         // A pink picture with a little grey gets a pink colour, a blue one a blue colour.
         for (bgra, wanted) in [([180u8, 90, 235, 255], 0), ([235, 120, 40, 255], 2)] {
@@ -1024,6 +1093,31 @@ mod tests {
     }
 
     #[test]
+    fn every_file_on_the_desktop_has_a_box() {
+        assert_eq!([box_of("Steam.lnk", false), box_of("Spel", true), box_of("cv.pdf", false), box_of("Semester.JPG", false), box_of("klipp.mp4", false), box_of("README", false), box_of("a.b.url", false)], [0, 1, 2, 3, 3, 2, 0]);
+    }
+
+    #[test]
+    fn a_shared_desktop_comes_back_as_it_was() {
+        let mut state = State::new();
+        (state.wallpaper, state.colour, state.flight) = ("Hajen".into(), 4, 1);
+        let worn = state.worn(None);
+        let (name, back) = read_shared(&shared_desktop("Under vattnet", &worn)).unwrap();
+        assert_eq!((name.as_str(), back.as_str()), ("Under vattnet", worn.as_str()));
+        assert!(read_shared("not a desktop").is_none() && read_shared(&"x".repeat(70_000)).is_none());
+        // What Glimt does not know is left out.
+        let (_, odd) = read_shared("Glimt desktop 1\nX\nshelf C:\\secret\ncolour 2\n").unwrap();
+        assert!(!odd.contains("shelf") && odd.contains("colour 2"));
+    }
+
+    #[test]
+    fn a_newer_glimt_is_found_in_githubs_answer() {
+        assert_eq!(tag_of(r#"{"url":"x","tag_name": "v0.6.0","name":"Glimt"}"#).as_deref(), Some("v0.6.0"));
+        assert_eq!(tag_of("rate limit"), None);
+        assert!(is_newer("v0.6.0", "0.5.2") && is_newer("v0.5.10", "0.5.2") && !is_newer("v0.5.2", "0.5.2") && !is_newer("v0.4.9", "0.5.2"));
+    }
+
+    #[test]
     fn changing_the_layout_leaves_a_saved_desktop_untouched() {
         let mut state = State::new();
         state.wallpaper = "Svart hål".into();
@@ -1042,6 +1136,13 @@ mod tests {
         assert_eq!(disk.presets[0].1, saved);
         assert_eq!(State::from_worn(&saved).0.worn(None), saved);
         assert_eq!(disk.worn(None), state.worn(None));
+        // A desktop saved before the window flights still matches, whatever flight is chosen now.
+        let mut now = State::new();
+        let old = now.worn(None).split('\t').filter(|line| !line.starts_with("flight ")).collect::<Vec<_>>().join("\t");
+        now.flight = 2;
+        assert!(State::matches_desktop(&old, &now.worn(None)) && !State::has(&old, "flight") && State::has(&now.worn(None), "flight"));
+        now.corners = 0;
+        assert!(!State::matches_desktop(&old, &now.worn(None)));
     }
 
     #[test]

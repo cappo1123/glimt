@@ -41,6 +41,8 @@ pub enum Kind {
     Screen,
     Hogs,
     Wave,
+    /// A box on the desktop with some of the files that lie there, by kind: see `logic::box_of`.
+    Box(usize),
     Search,
     Clean,
     Mixer,
@@ -53,7 +55,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 30] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
+    pub const ALL: [Kind; 34] = [Kind::Dock, Kind::Island, Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3), Kind::Search, Kind::Clean, Kind::Mixer, Kind::Notices, Kind::Tray, Kind::Settings, Kind::Menu, Kind::Ask, Kind::Splash];
     /// Opened when needed, never at the start.
     pub fn is_panel(self) -> bool {
         self.is_popup() || matches!(self, Kind::Clean | Kind::Settings | Kind::Splash)
@@ -64,9 +66,9 @@ impl Kind {
         matches!(self, Kind::Search | Kind::Mixer | Kind::Notices | Kind::Tray | Kind::Menu | Kind::Ask)
     }
 
-    pub const WIDGETS: [Kind; 19] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
+    pub const WIDGETS: [Kind; 23] = [Kind::Computer, Kind::Month, Kind::Focus, Kind::Note, Kind::Trail, Kind::Clock, Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
     /// The widgets that came later. They stay away until somebody asks for them, also when an older Glimt has saved the desktop.
-    pub const ASKED_FOR: [Kind; 13] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave];
+    pub const ASKED_FOR: [Kind; 17] = [Kind::Music, Kind::Graph, Kind::Disks, Kind::World, Kind::Year, Kind::Often, Kind::Frame, Kind::Buddy, Kind::Countdown, Kind::Moon, Kind::Screen, Kind::Hogs, Kind::Wave, Kind::Box(0), Kind::Box(1), Kind::Box(2), Kind::Box(3)];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -91,6 +93,10 @@ impl Kind {
             Kind::Screen => "Skärmtid",
             Kind::Hogs => "Toppappar",
             Kind::Wave => "Ljudvåg",
+            Kind::Box(0) => "Låda: Appar",
+            Kind::Box(1) => "Låda: Mappar",
+            Kind::Box(2) => "Låda: Filer",
+            Kind::Box(_) => "Låda: Bilder",
             Kind::Search => "Sök",
             Kind::Clean => "Rensa appar",
             Kind::Mixer => "Ljud",
@@ -106,6 +112,9 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    /// Opens the ring of wallpapers where the menu was, and picks from it.
+    Ring,
+    RingPick,
     Search,
     Item(usize),
     Tray,
@@ -115,6 +124,10 @@ pub enum Action {
     Result(usize),
     /// One of the programs in `App::often`.
     Often(usize),
+    /// A file in one of the boxes on the desktop: the box and the file.
+    Boxed(usize, usize),
+    /// The desktop folder, for the files that do not fit in a box.
+    DesktopFolder,
     /// Starts a timer of so many minutes in the island, `POMODORO` for work and a pause, 0 stops it.
     Timer(u16),
     /// Closes one of `App::hogs`.
@@ -234,13 +247,17 @@ pub enum Setting {
     /// 0 and 1 move the month of the countdown back and forth, 2 and 3 its day.
     Countdown(usize),
     /// The next size of a widget.
-    Size(Kind),
+    /// A widget one size larger, or with false smaller.
+    Size(Kind, bool),
+    /// The next look for a widget's card.
+    WidgetLook(Kind),
     Bin,
     /// Opens or closes one of the lists on the page about icons, see `MENU_ICONS`, `MENU_TAP` and `MENU_PLAY`.
     Menu(usize),
     Pace(usize),
     /// Only the icon, the icon and its name, or a tile, while a program starts.
     Opening(usize),
+    Flight(usize),
     Tap(usize),
     Wide(usize),
     /// Turns the Discord watch on or off, which Windows asks an administrator about.
@@ -290,6 +307,8 @@ pub enum Setting {
     SavePreset,
     NamePreset(usize),
     DropPreset(usize),
+    SharePreset(usize),
+    OpenPreset,
     /// How the icons look, a place in `ICON_LOOKS`.
     IconLook(usize),
     DockSong,
@@ -565,6 +584,8 @@ pub struct App {
     pub joining: Option<(Network, String)>,
     /// Symbol, text and action of each row.
     pub menu: Vec<(&'static str, String, Action)>,
+    /// The ring of wallpapers that the menu shows instead, when it is open.
+    pub ring: Option<Ring>,
     pub ask: Option<Ask>,
     pub splash: Option<Splash>,
     pub tap: Option<Tap>,
@@ -679,6 +700,8 @@ pub struct App {
     pub disks: Vec<(char, f32, u64)>,
     /// The programs that have been in front the most.
     pub often: Vec<Found>,
+    /// The files in each box on the desktop: the name, the path and the icon.
+    pub boxes: [Vec<Found>; BOXES],
     /// Icons of Start made ready for the graphics card once, by what they open.
     pub bitmaps: HashMap<String, ID2D1Bitmap>,
     pub photo: Option<ID2D1Bitmap>,
@@ -693,6 +716,12 @@ pub struct App {
 pub const SIDE: f32 = 24.0;
 pub const TOP: f32 = 12.0;
 const CARD: f32 = 200.0;
+/// How many boxes there are on the desktop, how many files each shows, and how they are laid out.
+pub const BOXES: usize = 4;
+pub const BOXED: usize = 12;
+const BOX_COLUMNS: usize = 4;
+const BOX_ROW: f32 = 66.0;
+const BOX_WIDTH: f32 = 300.0;
 /// The frame with a photo, and how many disks there is room for.
 const FRAME: (f32, f32) = (280.0, 168.0);
 const DISKS: usize = 5;
@@ -735,6 +764,28 @@ const NOTICE: f32 = 64.0;
 // shortcut: the six newest notifications, the rest appear as those are cleared
 const NOTICES: usize = 6;
 const MENU: f32 = 236.0;
+/// One slice for each kind of wallpaper, without All.
+pub const RING: usize = wallpaper::KINDS.len() - 1;
+const RING_SIZE: f32 = 500.0;
+
+/// The ring of wallpapers on the desktop, like the weapon wheel of a game. Which wallpaper of its kind each slice shows.
+pub struct Ring {
+    pub shown: [usize; RING],
+}
+
+/// The live wallpapers of one slice.
+pub fn ring_scenes(slice: usize) -> Vec<usize> {
+    wallpaper::motifs(slice + 1).into_iter().filter_map(|m| if let Motif::Live(scene) = m { Some(scene) } else { None }).collect()
+}
+
+/// The slice in this direction from the middle: the first at the top, and on clockwise. None near the middle.
+pub fn ring_slice(dx: f32, dy: f32) -> Option<usize> {
+    if dx.hypot(dy) < 70.0 {
+        return None;
+    }
+    let turn = (dx.atan2(-dy).to_degrees() + 360.0 + 180.0 / RING as f32) % 360.0;
+    Some((turn / (360.0 / RING as f32)) as usize % RING)
+}
 const LINE: f32 = 36.0;
 const ASK: f32 = 440.0;
 const SETTINGS: (f32, f32) = (900.0, 700.0);
@@ -872,8 +923,13 @@ const SETTING: f32 = 52.0;
 const BUDDY: (f32, f32) = (280.0, 220.0);
 pub const DANCE_STEP: u32 = 60;
 /// Small, normal and large.
-pub const WIDGET_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
-pub const SIZE_NAMES: [&str; 3] = ["Liten", "Normal", "Stor"];
+/// By the number that is saved. The first three were there before, so the two new ones come after them.
+pub const WIDGET_SIZES: [f32; 5] = [0.8, 1.0, 1.25, 1.5, 0.65];
+/// The saved numbers from the smallest size to the largest.
+pub const SIZE_LADDER: [usize; 5] = [4, 0, 1, 2, 3];
+/// How a widget's card looks, by the number that is saved.
+pub const WIDGET_LOOKS: [&str; 4] = ["Stilens", "Glas", "Mörk", "Utan ruta"];
+pub const SIZE_NAMES: [&str; 5] = ["Liten", "Normal", "Stor", "Störst", "Minst"];
 /// Seconds that a click wakes the friend.
 pub const POKE: f32 = 1.2;
 /// How many of the user's own pictures there are beside and below each other in the settings.
@@ -924,7 +980,7 @@ impl App {
             nearby: Default::default(),
             connecting: String::new(),
             joining: None,
-            menu: vec![],
+            menu: vec![], ring: None,
             ask: None,
             splash: None,
             tap: None,
@@ -1001,6 +1057,7 @@ impl App {
             loads: VecDeque::new(),
             disks: vec![],
             often: vec![],
+            boxes: Default::default(),
             bitmaps: HashMap::new(),
             photo: None,
             pointer: None,
@@ -1286,6 +1343,7 @@ impl App {
             Kind::Tray => (TRAY as f32 * SMALL + 36.0 + 2.0 * SIDE, TOP + 54.0 + self.tray.len().div_ceil(TRAY).max(1) as f32 * SMALL + SIDE),
             Kind::Notices => (MIXER + 2.0 * SIDE, TOP + 62.0 + self.notices().len().clamp(1, NOTICES) as f32 * NOTICE + SIDE),
             Kind::Settings => (SETTINGS.0 + 2.0 * SIDE, TOP + SETTINGS.1 + SIDE),
+            Kind::Menu if self.ring.is_some() => (RING_SIZE + 2.0 * SIDE, TOP + RING_SIZE + SIDE),
             Kind::Menu => (MENU + 2.0 * SIDE, TOP + 12.0 + self.menu.len() as f32 * LINE + SIDE),
             Kind::Ask => {
                 // About 58 letters fit on a line.
@@ -1313,6 +1371,7 @@ impl App {
             Kind::Screen => (CARD + 60.0 + 2.0 * SIDE, TOP + 176.0 + SIDE),
             Kind::Hogs => (CARD + 110.0 + 2.0 * SIDE, TOP + 196.0 + SIDE), // room for the names
             Kind::Wave => card(120.0),
+            Kind::Box(b) => (BOX_WIDTH + 2.0 * SIDE, TOP + 34.0 + self.boxes[b].len().clamp(1, BOXED).div_ceil(BOX_COLUMNS) as f32 * BOX_ROW + SIDE),
         }
     }
 
@@ -1379,12 +1438,14 @@ impl App {
             Kind::Screen => self.screen_time(g),
             Kind::Hogs => self.hogs(g),
             Kind::Wave => self.wave(g),
+            Kind::Box(b) => self.desktop_box(g, b),
             Kind::Search => self.search_panel(g),
             Kind::Clean => self.clean_panel(g),
             Kind::Mixer => self.mixer_panel(g),
             Kind::Notices => self.notices_panel(g),
             Kind::Tray => self.tray_panel(g),
             Kind::Settings => self.settings_panel(g),
+            Kind::Menu if self.ring.is_some() => self.ring_panel(g),
             Kind::Menu => self.menu_panel(g),
             Kind::Ask => self.ask_panel(g),
             Kind::Splash => self.splash(g),
@@ -1412,14 +1473,29 @@ impl App {
 
     /// The sheet of a panel in the style of the dock. `part` makes the corners of a small one smaller.
     fn sheet(&self, g: &Gfx, r: Rect, part: f32) {
+        g.keep(r);
         let (radius, look) = (self.round() * part, &LOOKS[self.state.look]);
         let theme = g.theme.get().map(|theme| Theme { ink: [1.0; 3], ..theme });
         g.plain(theme, 1.0, || if self.state.style_all && self.state.look != 0 { look.panel(g, r, radius) } else { g.glass(r, radius) });
     }
 
+    /// The card behind a widget, in the look the user chose for it. Panels always have the style's.
+    fn widget_sheet(&self, g: &Gfx, kind: Kind, r: Rect) {
+        g.keep(r);
+        match self.state.widget_looks.get(kind.name()).copied().filter(|_| Kind::WIDGETS.contains(&kind)).unwrap_or(0) {
+            1 => g.plain(None, 1.0, || g.glass(r, self.round())),
+            2 => {
+                g.fill(r, self.round(), Color { r: 0.05, g: 0.055, b: 0.07, a: 0.88 });
+                g.outline(r, self.round(), white(0.10), 1.0);
+            }
+            3 => g.fill(r, self.round(), Color { r: 0.0, g: 0.0, b: 0.0, a: 0.12 }), // barely seen, but it can be dragged and read on light pictures
+            _ => self.sheet(g, r, 1.0),
+        }
+    }
+
     fn card(&self, g: &Gfx, kind: Kind) -> Rect {
         let (width, height) = self.size(kind);
-        self.sheet(g, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE), 1.0);
+        self.widget_sheet(g, kind, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE));
         rect(SIDE + 18.0, TOP + 14.0, width - 2.0 * SIDE - 36.0, height - TOP - SIDE - 28.0)
     }
 
@@ -1679,6 +1755,8 @@ impl App {
         }
         x = apps_at;
 
+        // An icon that grows under the pointer is drawn last, so that the marks around its neighbours and itself do not cut through it.
+        let mut lifted: Vec<Box<dyn Fn() + '_>> = vec![];
         for i in self.shown_items() {
             let item = &self.items[i];
             let area = button(&mut x, STEP, Action::Item(i), None);
@@ -1725,15 +1803,15 @@ impl App {
             if self.carried == Some(i) {
                 g.fill(rect(area.left + 1.0, area.top + 1.0, area.right - area.left - 2.0, area.bottom - area.top - 2.0), 10.0, ink(0.18)); // held
             }
-            let paint = || match if still { &item.icon } else { &item.big } {
+            let paint = move || match if still { &item.icon } else { &item.big } {
                 Some(icon) => g.icon(icon, place),
                 None => g.symbol("\u{E7C3}", place, 18.0, ink(0.9)),
             };
-            let icon = || if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() };
+            let icon = move || if pose.turn != 0.0 { g.tilted(pose.turn, (place.left + place.right) / 2.0, place.top + (place.bottom - place.top) * pose.pivot, paint) } else { paint() };
             if shelf {
                 g.reflection(area, floor, icon);
             }
-            icon();
+            if still { icon() } else { lifted.push(Box::new(icon)) }
             if !item.windows.is_empty() && !own {
                 look.mark(g, if shelf { Rect { top: area.top + 2.0, bottom: area.bottom + 2.0, ..area } } else { area }, edge, active);
             } else if !item.windows.is_empty() {
@@ -1747,6 +1825,7 @@ impl App {
                 g.fill(line, 1.5, if active { tone(g.light, 1.0) } else { white(0.55) });
             }
         }
+        lifted.iter().for_each(|icon| icon());
         x = system_at;
         if let Some(song) = self.song.as_ref().filter(|_| self.song_room() > 0.0) {
             let pad = if slim { 3.0 } else { 5.0 };
@@ -2051,6 +2130,56 @@ impl App {
         hits
     }
 
+    /// The slice that the pointer is at.
+    pub fn ring_pointed(&self) -> Option<usize> {
+        let (_, x, y) = self.pointer.filter(|p| p.0 == Kind::Menu)?;
+        ring_slice(x - SIDE - RING_SIZE / 2.0, y - TOP - RING_SIZE / 2.0)
+    }
+
+    /// The wallpaper that a slice shows.
+    pub fn ring_scene(&self, slice: usize) -> Option<usize> {
+        let scenes = ring_scenes(slice);
+        scenes.get(self.ring.as_ref()?.shown[slice] % scenes.len().max(1)).copied()
+    }
+
+    fn ring_panel(&self, g: &Gfx) -> Hits {
+        let (x, y, r) = (SIDE + RING_SIZE / 2.0, TOP + RING_SIZE / 2.0, RING_SIZE / 2.0);
+        let round = rect(x - r, y - r, 2.0 * r, 2.0 * r);
+        g.fill(round, r, Color { r: 0.02, g: 0.02, b: 0.04, a: 0.78 });
+        g.outline(round, r, white(0.14), 1.5);
+        g.outline(rect(x - 70.0, y - 70.0, 140.0, 140.0), 70.0, white(0.08), 1.0);
+        let pointed = self.ring_pointed();
+        for slice in 0..RING {
+            let angle = (slice as f32 * 360.0 / RING as f32).to_radians();
+            let radius = r * 0.67;
+            let (sx, sy) = (x + angle.sin() * radius, y - angle.cos() * radius);
+            let on = pointed == Some(slice);
+            // Leave room for the enlarged picture beside the top slice.
+            let w = if on { 134.0 } else { 114.0 };
+            let h = w * 9.0 / 16.0;
+            let place = rect(sx - w / 2.0, sy - h / 2.0, w, h);
+            if on {
+                g.glow(sx, sy, 120.0, tone(g.light, 0.35));
+            }
+            if let Some(bitmap) = self.ring_scene(slice).and_then(|scene| self.scenes.get(scene)) {
+                g.picture(bitmap, place, 10.0, if on { 1.0 } else { 0.7 });
+            }
+            g.outline(place, 10.0, if on { tone(g.light, 1.0) } else { white(0.22) }, if on { 2.5 } else { 1.0 });
+            g.text(t(wallpaper::KINDS[slice + 1]), rect(sx - 90.0, place.bottom + 4.0, 180.0, 18.0), 11.5, 600, Align::Center, white(if on { 1.0 } else { 0.6 }));
+        }
+        // The middle tells what a release would pick.
+        match pointed.and_then(|slice| Some((slice, self.ring_scene(slice)?))) {
+            Some((slice, scene)) => {
+                let (scenes, shown) = (ring_scenes(slice), self.ring.as_ref().map_or(0, |ring| ring.shown[slice]));
+                g.text(t(SCENES[scene]), rect(x - 66.0, y - 26.0, 132.0, 24.0), 15.0, 600, Align::Center, white(1.0));
+                g.text(&format!("{} / {}", shown % scenes.len() + 1, scenes.len()), rect(x - 66.0, y, 132.0, 18.0), 11.5, 400, Align::Center, white(0.6));
+                g.text(t("Rulla för fler"), rect(x - 66.0, y + 18.0, 132.0, 18.0), 11.0, 400, Align::Center, white(0.45));
+            }
+            None => g.text(t("Peka och släpp"), rect(x - 66.0, y - 10.0, 132.0, 20.0), 12.5, 500, Align::Center, white(0.7)),
+        }
+        vec![(round, Action::RingPick)]
+    }
+
     fn ask_panel(&self, g: &Gfx) -> Hits {
         let r = self.card(g, Kind::Ask);
         let mut hits = vec![];
@@ -2336,7 +2465,7 @@ impl App {
                         picture(card, bitmap, "", State::matches_desktop(saved, &worn));
                         LOOKS[look.look].sample(g, rect(card.left + 10.0, card.bottom - 31.0, wide - 20.0, 22.0));
                         let writes = self.naming.filter(|n| n.0 == i);
-                        let label = rect(card.left + 6.0, card.top + 6.0, wide - 37.0, 20.0);
+                        let label = rect(card.left + 6.0, card.top + 6.0, wide - 61.0, 20.0);
                         g.fill(label, 10.0, Color { a: if self.pointed(Kind::Settings, &label) || writes.is_some() { 0.85 } else { 0.55 }, ..Default::default() });
                         if writes.is_some() {
                             g.outline(label, 10.0, tone(g.light, 1.0), 1.5);
@@ -2349,10 +2478,17 @@ impl App {
                         g.fill(cross, 10.0, Color { a: if self.pointed(Kind::Settings, &cross) { 0.9 } else { 0.55 }, ..Default::default() });
                         g.symbol("\u{E711}", cross, 8.5, bright(1.0));
                         hits.push((cross, Action::Set(Setting::DropPreset(i))));
+                        let share = rect(card.right - 50.0, card.top + 6.0, 20.0, 20.0);
+                        g.fill(share, 10.0, Color { a: if self.pointed(Kind::Settings, &share) { 0.9 } else { 0.55 }, ..Default::default() });
+                        g.symbol("\u{E72D}", share, 9.0, bright(1.0));
+                        hits.push((share, Action::Set(Setting::SharePreset(i))));
                         hits.push((card, Action::Set(Setting::Preset(i))));
                     }
                     if state.presets.len() < PRESETS {
                         offer(&mut hits, place(state.presets.len()), "\u{E710}", t("Spara det jag har nu"), Setting::SavePreset);
+                        if state.presets.len() + 1 < PRESETS {
+                            offer(&mut hits, place(state.presets.len() + 1), "\u{E8E5}", t("Öppna ett delat"), Setting::OpenPreset);
+                        }
                     }
                     if state.presets.is_empty() {
                         g.text(t("Bakgrund, färg, docka, klocka och widgetar sparas tillsammans, och ett klick tar fram dem igen."), rect(left, top.get() + high + 18.0, r.right - left, 40.0), 13.0, 400, Align::Page, white(0.7));
@@ -2726,10 +2862,10 @@ impl App {
                 }
             }
             page::PARTS => {
-                // Three beside each other. The clock has a page of its own.
-                let (start, wide) = (top.get(), (r.right - left - 2.0 * GAP) / 3.0);
+                // Four beside each other. The clock has a page of its own.
+                let (start, wide) = (top.get(), (r.right - left - 3.0 * GAP) / 4.0);
                 for (i, kind) in Kind::WIDGETS.into_iter().filter(|kind| *kind != Kind::Clock).enumerate() {
-                    let plate = rect(left + (i % 3) as f32 * (wide + GAP), start + (i / 3) as f32 * (SETTING + GAP), wide, SETTING);
+                    let plate = rect(left + (i % 4) as f32 * (wide + GAP), start + (i / 4) as f32 * (SETTING + GAP), wide, SETTING);
                     g.fill(plate, 11.0, white(0.05));
                     let area = Rect { left: plate.left + 14.0, right: plate.right - 14.0, ..plate };
                     g.text(t(kind.name()), rect(area.left, area.top, wide - 80.0, SETTING), 13.5, 500, Align::Left, white(0.97));
@@ -2741,7 +2877,7 @@ impl App {
                     let place = rect(area.right - (4 - i) as f32 * 104.0, area.top + 10.0, 98.0, 32.0);
                     self.button(g, Kind::Settings, &mut hits, place, sys::CITIES[city % sys::CITIES.len()].0, false, Some(Action::Set(Setting::City(i))));
                 }
-                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för att ändra storleken"));
+                let area = row(t("Nedräkning till"), t("Högerklicka på en widget för storlek och utseende"));
                 let (month, day) = state.countdown;
                 let label = format!("{day} {}", capitalised(MONTHS[month as usize - 1]));
                 g.text(&label, rect(area.right - 300.0, area.top, 150.0, SETTING), 14.0, 600, Align::Center, white(0.95));
@@ -2812,7 +2948,7 @@ impl App {
                 self.button(g, Kind::Settings, &mut hits, rect(area.right - 112.0, area.top + 10.0, 112.0, 32.0), t("Förra bilden"), false, self.lock_back.then_some(Action::Set(Setting::LockPicture(false))));
             }
             _ => {
-                let area = row(t("Hörn"), t("Raka hörn är helt räta i alla paneler, menyer och widgetar"));
+                let area = row(t("Hörn"), t("Gäller paneler, menyer, widgetar och andra appars fönster"));
                 self.choice(g, &mut hits, area, &[t("Raka"), t("Stilens"), t("Rundare")], state.corners, Setting::Corners);
                 let area = row(t("Panelernas storlek"), t("Start, inställningarna och de andra panelerna"));
                 self.choice(g, &mut hits, area, &[t("Mindre"), t("Normal"), t("Större")], state.panels, Setting::Panels);
@@ -2822,6 +2958,8 @@ impl App {
                 self.choice(g, &mut hits, area, &[t("Lugn"), t("Normal"), t("Snabb")], state.pace, Setting::Pace);
                 let area = row(t("När en app öppnas"), t("Det som syns mitt på skärmen medan den startar"));
                 self.choice(g, &mut hits, area, &[t("Bara ikonen"), t("Med namn"), t("Med ruta")], state.opening, Setting::Opening);
+                let area = row(t("Fönster till och från dockan"), t("När du minimerar med dockan"));
+                self.choice(g, &mut hits, area, &[t("Häll"), t("Genie"), t("Zooma"), t("Tona")], state.flight, Setting::Flight);
             }
         }
         hits
@@ -2923,6 +3061,7 @@ impl App {
             Panels(_) => Some(Panels(s.panels)),
             Pace(_) => Some(Pace(s.pace)),
             Opening(_) => Some(Opening(s.opening)),
+            Flight(_) => Some(Flight(s.flight)),
             Clock(_) | Part(Kind::Clock) => Some(Clock(s.clock)),
             Change(_) => Some(Change(s.change)),
             Volume(_) => Some(Volume(s.volume)),
@@ -2941,7 +3080,9 @@ impl App {
             // A switch goes back when it is pressed once more.
             Field | DockSong | Bin | Apps | App(_) | FullDock | StyleAll | Still | Theme | Sound | Effects | Wheel | GameIsland | News | GameLoad | SkipAds | Work | Part(_) | PauseTrail | Lock(_) | Mouse | Tiles | DesktopIcons | WindowsKey | Start | Taskbar | Tweak(_) => Some(Back { settings: vec![setting], worn: None }),
             Countdown(i) => Some(Back { settings: vec![Countdown(i ^ 1)], worn: None }),
-            Size(kind) => Some(Back { settings: vec![Size(kind); 2], worn: None }), // there are three sizes
+            // shortcut: undoing a step past the largest or smallest size moves one step back anyway; rare enough to leave.
+            Size(kind, larger) => Some(Back { settings: vec![Size(kind, !larger)], worn: None }),
+            WidgetLook(kind) => Some(Back { settings: vec![WidgetLook(kind); WIDGET_LOOKS.len() - 1], worn: None }), // round to the look before
             MatchStyle => Some(Back { settings: vec![MatchStyle], worn: Some(self.worn()) }),
             // These change many things at once. A picture that Glimt does not know cannot be found again.
             // A live one is only turned off, and then Windows shows its own again.
@@ -2962,7 +3103,7 @@ impl App {
             page::LOOK => switches(&[(s.look != plain.look, Look(plain.look))]),
             page::ICONS => switches(&[(s.no_field, Field), (s.dock_song, DockSong), (s.no_bin, Bin), (s.no_apps, Apps), (s.behind() != 0, Behind(0)), (s.icon_look != 0, IconLook(0)), (s.tap != 0, Tap(0)), (s.play != 0, Play(0))]),
             page::COLOUR => switches(&[(s.colour != 0, Colour(0)), (s.glass != plain.glass, Glass(plain.glass)), (s.night != 0, Night(0)), (s.night_strength != plain.night_strength, NightStrength(plain.night_strength)), (!s.style_all, StyleAll), (s.plain_windows, Theme)]),
-            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0))]),
+            page::SHAPE => switches(&[(s.corners != plain.corners, Corners(plain.corners)), (s.panels != plain.panels, Panels(plain.panels)), (s.still, Still), (s.pace != plain.pace, Pace(plain.pace)), (s.opening != 0, Opening(0)), (s.flight != 0, Flight(0))]),
             page::DESKTOP => switches(&[(s.plain_desktop, Mouse), (s.match_style, MatchStyle), (s.change != 0, Change(0))]),
             page::SOUND => switches(&[(s.sound, Sound), (s.volume != plain.volume, Volume(plain.volume)), (s.no_effects, Effects), (s.no_wheel, Wheel)]),
             page::ISLAND => switches(&[(hidden(Kind::Island), Part(Kind::Island)), (s.no_game_island, GameIsland), (s.no_news, News), (s.game_load, GameLoad), (s.skip_ads, SkipAds), (s.no_work, Work)]),
@@ -3622,7 +3763,7 @@ impl App {
     /// The day and the time in large letters, right on the wallpaper.
     fn clock(&self, g: &Gfx, style: usize) -> Hits {
         let (n, (wide, high)) = (&self.now, CLOCK_SIZES[style]);
-        g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
+        g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
         let mix = |part: f32| tone(g.light.map(|c| c * part + 1.0 - part), 1.0);
         let (large, small) = (mix(0.55), mix(0.2));
         // A soft shadow, so that it can be read on light wallpapers too.
@@ -4000,7 +4141,7 @@ impl App {
         use std::f32::consts::TAU;
         enum Act { Sleep, Awake, Think, Type, Run, Look, Dance }
         let (wide, high) = BUDDY;
-        g.fill(rect(0.0, 0.0, wide, high), 0.0, white(0.006)); // something to drag it by
+        g.catch(rect(0.0, 0.0, wide, high)); // something to drag it by
         let working = self.working();
         let busy = working.is_some_and(|w| w.1);
         let time = self.dance as f32 * DANCE_STEP as f32 / 1000.0;
@@ -4270,6 +4411,48 @@ impl App {
             }
             (place, Action::Often(i))
         }).collect()
+    }
+
+    /// The files of one kind from the desktop, as icons with their names. What does not fit is in the desktop folder.
+    fn desktop_box(&self, g: &Gfx, b: usize) -> Hits {
+        let kind = Kind::Box(b);
+        let (width, height) = self.size(kind);
+        self.widget_sheet(g, kind, rect(SIDE, TOP, width - 2.0 * SIDE, height - TOP - SIDE));
+        let r = rect(SIDE + 12.0, TOP + 10.0, width - 2.0 * SIDE - 24.0, height - TOP - SIDE - 16.0);
+        let files = &self.boxes[b];
+        let name = t(kind.name());
+        self.heading(g, rect(r.left + 4.0, r.top, r.right - r.left - 40.0, 18.0), name.split_once(": ").map_or(name, |n| n.1));
+        g.text(&files.len().to_string(), rect(r.right - 40.0, r.top, 36.0, 18.0), 12.0, 500, Align::Right, white(0.5));
+        if files.is_empty() {
+            g.text(t("Inget här på skrivbordet"), rect(r.left, r.top + 34.0, r.right - r.left, BOX_ROW - 10.0), 12.5, 400, Align::Center, white(0.6));
+            return vec![];
+        }
+        let step = (r.right - r.left) / BOX_COLUMNS as f32;
+        let full = files.len() > BOXED;
+        let mut hits: Hits = files.iter().take(if full { BOXED - 1 } else { BOXED }).enumerate().map(|(i, file)| {
+            let place = rect(r.left + (i % BOX_COLUMNS) as f32 * step, r.top + 24.0 + (i / BOX_COLUMNS) as f32 * BOX_ROW, step, BOX_ROW);
+            let pointed = self.pointed(kind, &place);
+            if pointed {
+                g.fill(place, 10.0, white(0.14));
+            }
+            let half = if pointed { 18.0 } else { 16.0 };
+            let icon = rect((place.left + place.right) / 2.0 - half, place.top + 22.0 - half, 2.0 * half, 2.0 * half);
+            match &file.icon {
+                Some(picture) => g.picture(picture, icon, if b == 3 { 4.0 } else { 0.0 }, 1.0),
+                None => g.symbol(file.symbol, icon, 20.0, white(0.9)),
+            }
+            g.text(&file.name, rect(place.left + 3.0, place.top + 42.0, step - 6.0, 16.0), 11.0, 500, Align::Center, white(0.92));
+            (place, Action::Boxed(b, i))
+        }).collect();
+        if full {
+            let i = BOXED - 1;
+            let place = rect(r.left + (i % BOX_COLUMNS) as f32 * step, r.top + 24.0 + (i / BOX_COLUMNS) as f32 * BOX_ROW, step, BOX_ROW);
+            g.fill(place, 10.0, white(if self.pointed(kind, &place) { 0.16 } else { 0.07 }));
+            g.text(&format!("+{}", files.len() - i), rect(place.left, place.top + 8.0, step, 26.0), 17.0, 600, Align::Center, white(0.95));
+            g.text(t("Visa alla"), rect(place.left + 3.0, place.top + 42.0, step - 6.0, 16.0), 11.0, 500, Align::Center, white(0.75));
+            hits.push((place, Action::DesktopFolder));
+        }
+        hits
     }
 
     /// One of the user's pictures, changed every hour.
@@ -4981,7 +5164,7 @@ mod tests {
         app.state.presets = vec![("Nu".into(), app.worn()), ("Kväll med te".into(), evening.worn(None)), ("Semester".into(), State::new().worn(Some("borta")))];
         app.naming = Some((1, false));
         let hits = draw(&app, &g, Kind::Settings, "glimt-installningar-sparade.png");
-        assert!([Setting::Preset(2), Setting::NamePreset(1), Setting::DropPreset(0), Setting::SavePreset].iter().all(|s| hits.contains(&Action::Set(*s))));
+        assert!([Setting::Preset(2), Setting::NamePreset(1), Setting::DropPreset(0), Setting::SharePreset(1), Setting::SavePreset, Setting::OpenPreset].iter().all(|s| hits.contains(&Action::Set(*s))));
         let one = app.state.presets[1].clone();
         app.state.presets.resize(PRESETS, one);
         assert!(!draw(&app, &g, Kind::Settings, "glimt-installningar-sparade-fullt.png").contains(&Action::Set(Setting::SavePreset)));
@@ -5048,6 +5231,22 @@ mod tests {
         }
         app.menu = vec![("\u{E711}", "Stäng Google Chrome".into(), Action::CloseProgram), ("\u{E718}", "Fäst i dockan".into(), Action::Pin(true)), ("\u{E713}", "Inställningar".into(), Action::Settings), ("\u{E7E8}", "Avsluta Glimt".into(), Action::Quit)];
         draw(&app, &g, Kind::Menu, "glimt-meny.png");
+        // The ring of wallpapers: the slices go round clockwise from the top, and the middle picks nothing.
+        for slice in 0..RING {
+            let angle = std::f32::consts::TAU * slice as f32 / RING as f32;
+            assert_eq!(ring_slice(200.0 * angle.sin(), -200.0 * angle.cos()), Some(slice));
+        }
+        assert_eq!(ring_slice(20.0, 30.0), None);
+        assert!((0..RING).all(|slice| ring_scenes(slice).len() > 3), "every slice has wallpapers to turn through");
+        let (menu, pointer) = (std::mem::take(&mut app.menu), app.pointer);
+        let mut shown = [0; RING];
+        shown[1] = 2;
+        app.ring = Some(Ring { shown });
+        app.pointer = Some((Kind::Menu, SIDE + RING_SIZE / 2.0 + 160.0, TOP + RING_SIZE / 2.0 - 90.0));
+        assert_eq!(app.ring_pointed(), Some(1));
+        assert_eq!(app.ring_scene(1), Some(ring_scenes(1)[2]));
+        assert_eq!(draw(&app, &g, Kind::Menu, "glimt-ring.png"), [Action::RingPick]);
+        (app.ring, app.menu, app.pointer) = (None, menu, pointer);
         app.ask = Some(Ask { title: "Stänga av datorn?".into(), text: "Program med osparat arbete får fråga först.".into(), yes: t("Stäng av"), other: "" });
         assert!(draw(&app, &g, Kind::Ask, "glimt-fraga.png") == [Action::No, Action::Yes], "the careful answer first");
 
@@ -5125,6 +5324,21 @@ mod tests {
         draw(&app, &g, Kind::Hogs, "glimt-widget-Hogs.png");
         app.wave = (0..2 * WAVE).map(|i| ((i as f32 * 0.7).sin() * 0.5 + 0.5) * 0.6).collect();
         draw(&app, &g, Kind::Wave, "glimt-widget-Wave.png");
+        // Boxes on the desktop: apps, a full one with a way to the rest, and an empty one.
+        let found = |name: &str, path: &str| Found { name: name.into(), target: path.into(), icon: g.bitmap(&sys::icon(path, 32).unwrap()).ok(), symbol: "\u{E7C3}" };
+        app.boxes[0] = [("Utforskaren", r"C:\Windows\explorer.exe"), ("Anteckningar", r"C:\Windows\System32\notepad.exe"), ("Aktivitetshanteraren", r"C:\Windows\System32\Taskmgr.exe"), ("Kontrollpanelen", r"C:\Windows\System32\control.exe"), ("Registret", r"C:\Windows\regedit.exe")].map(|(n, p)| found(n, p)).into();
+        (app.pointer, app.poked) = (Some((Kind::Box(0), 60.0, 60.0)), None);
+        assert_eq!(draw(&app, &g, Kind::Box(0), "glimt-widget-Box-0.png").len(), 5);
+        app.boxes[2] = (0..20).map(|i| found(&format!("Rapport {i}.pdf"), r"C:\Windows\System32\notepad.exe")).collect();
+        let hits = draw(&app, &g, Kind::Box(2), "glimt-widget-Box-2.png");
+        assert!(hits.len() == BOXED && hits.last() == Some(&Action::DesktopFolder), "the last place leads to the rest");
+        assert!(draw(&app, &g, Kind::Box(1), "glimt-widget-Box-1.png").is_empty());
+        for look in 1..WIDGET_LOOKS.len() {
+            app.state.widget_looks.insert(Kind::Box(0).name().into(), look);
+            draw(&app, &g, Kind::Box(0), &format!("glimt-widget-Box-0-look{look}.png"));
+        }
+        app.state.widget_looks.clear();
+        app.pointer = None;
         app.timer = Some(Timer { until: Instant::now() + Duration::from_secs(14 * 60 + 32), total: Duration::from_secs(25 * 60), work: true, pause: false });
         app.pointer = None;
         draw(&app, &g, Kind::Island, "glimt-on-timer.png");

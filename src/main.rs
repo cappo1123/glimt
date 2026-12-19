@@ -147,6 +147,9 @@ struct Glimt {
     folder: PathBuf,
     note_time: Option<SystemTime>,
     unsaved: bool,
+    /// A newer Glimt on GitHub, found on a thread, and when it was last asked.
+    newer: Arc<Mutex<Option<String>>>,
+    asked: Option<Instant>,
     /// When the lock screen of Windows gets the scene of the wallpaper.
     lock_at: Option<Instant>,
     /// The desktop changed: load the wallpaper and place everything again.
@@ -277,7 +280,7 @@ struct Glimt {
     over_start: bool,
     /// One of Glimt's own windows is in front, for example Start on top of a game.
     own_front: bool,
-    themed: HashMap<isize, logic::Rgb>,
+    themed: HashMap<isize, (logic::Rgb, usize)>,
     /// The process that draws the moving wallpaper.
     wallpaper: Option<std::process::Child>,
     /// The ones before it, and when they are ended if they have not done so themselves.
@@ -300,7 +303,7 @@ enum After {
     Show(HWND),
     Minimise(HWND),
     /// The same two with a movement out of the icon at this place, true for out.
-    Fly(HWND, RECT, bool),
+    Fly(HWND, RECT, bool, usize, usize),
     Power(Power),
     /// The file, and for the note on the desktop its lower right corner and its size.
     OpenNote(PathBuf, Option<((i32, i32), Option<(i32, i32)>)>),
@@ -311,6 +314,9 @@ enum After {
     ChooseIcon(String),
     /// The same for pictures to have as wallpapers.
     ChoosePictures(HWND),
+    /// Save a desktop to a file: the window to ask over, its name and its look.
+    SharePreset(HWND, String, String),
+    OpenPreset(HWND),
     /// True to remove Glimt as well.
     Quit(bool),
     /// Windows asks in a window of its own, so not while Glimt is in the middle of a message.
@@ -464,7 +470,18 @@ fn main() -> Result<()> {
         if let Err(error) = std::fs::create_dir_all(&folder) {
             MessageBoxW(None, &HSTRING::from(format!("{}\n{error}", fill("Glimt kan inte spara i {}.", folder.display()))), w!("Glimt"), MB_ICONWARNING);
         }
-        let state = std::fs::read(folder.join("state.txt")).map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
+        // A virus scanner or a backup may hold the file for a moment at login. A fresh state is only for a file that is not there,
+        // because it is saved over the old one within a minute.
+        // shortcut: gives up after five seconds and starts fresh; keep a copy aside first if a longer lock is ever seen.
+        let read = || std::fs::read(folder.join("state.txt"));
+        let mut stored = read();
+        for _ in 0..20 {
+            if stored.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                stored = read();
+            }
+        }
+        let state = stored.map(|b| State::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| {
             let mut state = State::new();
             state.hidden.insert(Kind::Trail.name().into()); // off until it is asked for
             state
@@ -597,6 +614,8 @@ fn build(state: State, folder: PathBuf) -> Result<Glimt> {
             folder,
             note_time: None,
             unsaved: false,
+            newer: Arc::default(),
+            asked: None,
             lock_at: None,
             rearrange: true,
             warm: 0.0,
@@ -801,6 +820,8 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             desktop::seen();
             with(|g| match wparam.0 {
                 desktop::MENU => g.open_desktop_menu(),
+                desktop::RING => g.open_ring(desktop::start()),
+                desktop::PICK => g.pick_ring(),
                 _ => {
                     g.mark();
                     After::Nothing
@@ -853,6 +874,7 @@ extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam
             After::Nothing
         }),
         WM_ENDSESSION => with(|g| {
+            g.stop_skipping_ads();
             g.save();
             After::Nothing
         }),
@@ -898,7 +920,7 @@ fn run(after: Option<After>) {
         Some(After::ShowParts) => show_parts(),
         Some(After::Focus(window)) => focus(window),
         Some(After::Show(window)) => shell::show_window(window),
-        Some(After::Fly(window, icon, out)) => shell::fly(window, icon, out),
+        Some(After::Fly(window, icon, out, style, pace)) => shell::fly(window, icon, out, style, pace),
         Some(After::Minimise(window)) => shell::minimise(window),
         Some(After::Power(power)) => settings::power(power, &with(|g| g.folder.clone()).unwrap_or_default()),
         Some(After::OpenNote(path, place)) => {
@@ -912,6 +934,21 @@ fn run(after: Option<After>) {
                 && let Some(icon) = note::choose_icon(dock)
             {
                 with(|g| g.set_icon(&program, Some(icon)));
+            }
+        }
+        Some(After::SharePreset(window, name, worn)) => {
+            if let Some(path) = note::choose_place_for_desktop(window, &name)
+                && let Err(error) = std::fs::write(&path, logic::shared_desktop(&name, &worn))
+            {
+                tell("Glimt", format!("{}\n{error}", fill("Kunde inte spara: {}", &path.display().to_string())));
+            }
+        }
+        Some(After::OpenPreset(window)) => {
+            if let Some(path) = note::choose_desktop(window) {
+                match std::fs::read(&path).ok().and_then(|b| logic::read_shared(&String::from_utf8_lossy(&b))) {
+                    Some((name, worn)) => _ = with(|g| g.add_preset(name, worn)),
+                    None => tell("Glimt", t("Det är inget skrivbord från Glimt.").into()),
+                }
             }
         }
         Some(After::ChoosePictures(window)) => {
@@ -939,7 +976,13 @@ fn run(after: Option<After>) {
                 focus(window);
                 _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }; // asks what to do with the words
             }
-            None => unsafe { PostQuitMessage(remove as i32) },
+            None => {
+                _ = with(|g| {
+                    g.stop_skipping_ads();
+                    After::Nothing
+                });
+                unsafe { PostQuitMessage(remove as i32) }
+            }
         },
         Some(After::Nothing) | None => {}
     }
@@ -1017,7 +1060,7 @@ impl Glimt {
         self.scale * if kind == Kind::Dock {
             view::DOCK_SIZES[self.app.state.dock]
         } else if Kind::WIDGETS.contains(&kind) {
-            view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2)]
+            view::WIDGET_SIZES[self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1)]
         } else if kind.is_panel() && kind != Kind::Splash {
             logic::PANEL_SIZES[self.app.state.panels]
         } else {
@@ -1071,7 +1114,10 @@ impl Glimt {
                 if stale && wanted {
                     self.sheet_at(at, zoom);
                     let mut hits = vec![];
-                    let drawn = self.g.show(window, place, size, zoom, opacity, |g| hits = self.app.paint(g, kind));
+                    let drawn = self.g.show_clear(window, place, size, zoom, opacity, |g| {
+                        hits = self.app.paint(g, kind);
+                        hits.iter().map(|hit| hit.0).collect()
+                    });
                     self.surfaces[i].hits = hits;
                     self.surfaces[i].stale = drawn.is_err(); // for example while the screen is locked: try again next time
                 } else if moved {
@@ -1226,6 +1272,7 @@ impl Glimt {
             }
             Kind::Menu => {
                 self.app.menu.clear();
+                self.app.ring = None;
                 self.stale(Kind::Dock);
             }
             _ => {}
@@ -1536,8 +1583,18 @@ impl Glimt {
         if Kind::WIDGETS.contains(&kind) {
             let locked = self.app.state.locked.contains(kind.name());
             menu.push(if locked { ("\u{E785}", t("Lås upp platsen").into(), Action::Set(Setting::Lock(kind))) } else { ("\u{E72E}", t("Lås platsen").into(), Action::Set(Setting::Lock(kind))) });
-            let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(2);
-            menu.push(("\u{E740}", fill("Storlek: {}", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind))));
+            let size = self.app.state.sizes.get(kind.name()).copied().unwrap_or(1).min(view::WIDGET_SIZES.len() - 1);
+            let step = view::SIZE_LADDER.iter().position(|s| *s == size).unwrap_or(2);
+            if step + 1 < view::SIZE_LADDER.len() {
+                menu.push(("\u{E740}", fill("Större ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, true))));
+            }
+            if step > 0 {
+                menu.push(("\u{E73F}", fill("Mindre ({})", t(view::SIZE_NAMES[size])), Action::Set(Setting::Size(kind, false))));
+            }
+            if !matches!(kind, Kind::Clock | Kind::Buddy | Kind::Frame) {
+                let look = self.app.state.widget_looks.get(kind.name()).copied().unwrap_or(0);
+                menu.push(("\u{E790}", fill("Utseende: {}", t(view::WIDGET_LOOKS[look % view::WIDGET_LOOKS.len()])), Action::Set(Setting::WidgetLook(kind))));
+            }
         }
         if kind == Kind::Island {
             if self.app.timer.is_some() {
@@ -1578,7 +1635,7 @@ impl Glimt {
         let state = &self.app.state;
         let mut menu: Vec<(&'static str, String, Action)> = vec![
             ("\u{E713}", t("Inställningar").into(), Action::SettingsAt(None)),
-            ("\u{E91B}", t("Byt bakgrund…").into(), Action::SettingsAt(Some(view::page::WALLPAPER))),
+            ("\u{E91B}", t("Byt bakgrund…").into(), Action::Ring),
         ];
         if let Some(scene) = wallpaper::SCENES.iter().position(|name| *name == state.wallpaper) {
             menu.push(("\u{E893}", t("Nästa bakgrund").into(), Action::Set(Setting::Wallpaper((scene + 1) % wallpaper::SCENES.len() + 1))));
@@ -1597,6 +1654,33 @@ impl Glimt {
         self.menu_at = (at.x, at.y);
         self.stale(Kind::Menu);
         self.open(Kind::Menu)
+    }
+
+    /// The ring of wallpapers, around the pointer on the desktop.
+    fn open_ring(&mut self, at: POINT) -> After {
+        if self.app.scenes.is_empty() {
+            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+        }
+        // Every slice starts at the wallpaper of today if it is of its kind.
+        let now = wallpaper::SCENES.iter().position(|name| *name == self.app.state.wallpaper);
+        let shown = std::array::from_fn(|slice| now.and_then(|scene| view::ring_scenes(slice).iter().position(|s| *s == scene)).unwrap_or(0));
+        self.app.menu.clear();
+        self.app.ring = Some(view::Ring { shown });
+        self.menu_at = (at.x, at.y);
+        self.stale(Kind::Menu);
+        self.open(Kind::Menu)
+    }
+
+    fn pick_ring(&mut self) -> After {
+        if self.app.ring.is_none() {
+            return After::Nothing;
+        }
+        let scene = self.app.ring_pointed().and_then(|slice| self.app.ring_scene(slice));
+        self.close(Kind::Menu);
+        match scene {
+            Some(scene) => self.set(Setting::Wallpaper(scene + 1)),
+            None => After::Nothing,
+        }
     }
 
     /// The area that the user pulls up over the desktop, and the icons in it.
@@ -1664,6 +1748,10 @@ impl Glimt {
 
     fn second(&mut self) -> After {
         self.skip_ads();
+        if self.app.now.wSecond.is_multiple_of(3) {
+            self.fill_boxes(); // files come and go on the desktop all the time
+        }
+        self.look_for_update();
         self.update_dance(); // the friend may have been shown, hidden or covered
         self.update_wave();
         self.tick_timer();
@@ -1872,7 +1960,36 @@ impl Glimt {
     }
 
     /// What the widgets show that is too slow to ask for every second, and only for those that can be seen.
+    /// Puts what lies on the desktop in the boxes that are shown. Only a box that has changed is drawn again.
+    fn fill_boxes(&mut self) {
+        let shown: Vec<usize> = (0..view::BOXES).filter(|b| self.surface(Kind::Box(*b)).visible).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let files = sys::desktop_files();
+        let size = (32.0 * self.scale).round();
+        for b in shown {
+            let paths: Vec<&(String, bool)> = files.iter().filter(|(path, folder)| logic::box_of(path, *folder) == b).collect();
+            if paths.iter().map(|p| &p.0).eq(self.app.boxes[b].iter().map(|f| &f.target)) {
+                continue;
+            }
+            let rows = |n: usize| n.clamp(1, view::BOXED).div_ceil(4);
+            self.rearrange |= rows(paths.len()) != rows(self.app.boxes[b].len());
+            let mut before = std::mem::take(&mut self.app.boxes[b]);
+            // Icons only for what is shown; the shell is slow with large pictures.
+            self.app.boxes[b] = paths.into_iter().enumerate().map(|(i, (path, folder))| {
+                let icon = before.iter_mut().find(|old| old.target == *path).and_then(|old| old.icon.take()).or_else(|| (i < view::BOXED).then(|| {
+                    if b == 3 { sys::preview(path, size as i32).ok().and_then(|p| self.g.bitmap(&p).ok()) } else { self.app.icon(&self.g, path, size) }
+                }).flatten());
+                let name = if *folder || b == 2 { sys::display_name(path) } else { Path::new(path).file_stem().map_or_else(|| sys::display_name(path), |s| s.to_string_lossy().into_owned()) };
+                view::Found { name, target: path.clone(), icon, symbol: if *folder { "\u{E8B7}" } else { "\u{E7C3}" } }
+            }).collect();
+            self.stale(Kind::Box(b));
+        }
+    }
+
     fn fill_widgets(&mut self) {
+        self.fill_boxes();
         if self.surface(Kind::Disks).visible {
             let disks = sys::disks();
             if disks.len() != std::mem::replace(&mut self.app.disks, disks).len() {
@@ -2029,6 +2146,9 @@ impl Glimt {
     /// Runs every second and at once when the user switches window.
     fn windows_changed(&mut self) {
         let front = front_window();
+        if wallpaper::is_desktop(front) {
+            self.over_desktop(front);
+        }
         // The right one comes in a moment, and until then nothing should flash up over a game.
         // Only nothing in front after a game that has ended is the desktop: Windows does not always pick a window then.
         if shell::is_passing(front) && !(front.is_invalid() && !sys::fills_screen(self.last_front)) {
@@ -2120,6 +2240,18 @@ impl Glimt {
         self.draw();
     }
 
+    /// Show desktop (Win+D) lays the desktop over every window that is not on top, the widgets too. They go back just above it,
+    /// and not above the windows that are still open when only the desktop was clicked.
+    fn over_desktop(&self, desktop: HWND) {
+        unsafe {
+            let above = GetWindow(desktop, GW_HWNDPREV).unwrap_or_default();
+            let on_top = above.is_invalid() || GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            for surface in self.surfaces.iter().filter(|s| s.shown && Kind::WIDGETS.contains(&s.kind)) {
+                _ = SetWindowPos(surface.window, Some(if on_top { HWND_TOP } else { above }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
     /// In a game and over other windows, clicks go through the island.
     fn let_clicks_through(&mut self) {
         let through = self.over_window;
@@ -2202,15 +2334,15 @@ impl Glimt {
     fn theme_windows(&mut self, windows: &[(HWND, String)]) {
         if self.app.state.plain_windows {
             for (window, _) in self.themed.drain() {
-                shell::theme(HWND(window as _), None);
+                shell::theme(HWND(window as _), None, 1);
             }
             return;
         }
         self.themed.retain(|window, _| windows.iter().any(|w| w.0.0 as isize == *window));
         for (window, _) in windows {
-            let color = if *window == self.app.front { self.g.light } else { [0.20, 0.21, 0.25] };
-            if self.themed.insert(window.0 as isize, color) != Some(color) {
-                shell::theme(*window, Some(color));
+            let look = (if *window == self.app.front { self.g.light } else { [0.20, 0.21, 0.25] }, self.app.state.corners);
+            if self.themed.insert(window.0 as isize, look) != Some(look) {
+                shell::theme(*window, Some(look.0), look.1);
             }
         }
     }
@@ -2358,6 +2490,13 @@ impl Glimt {
         self.wheel += turn;
         let rows = self.wheel / NOTCH;
         self.wheel %= NOTCH;
+        // In the ring it turns through the wallpapers of the slice that is pointed at.
+        if rows != 0 && let Some(slice) = self.app.ring_pointed() && let Some(ring) = &mut self.app.ring {
+            ring.shown[slice] = (ring.shown[slice] as i32 - rows).rem_euclid(view::ring_scenes(slice).len().max(1) as i32) as usize;
+            self.stale(Kind::Menu);
+            self.draw();
+            return After::Nothing;
+        }
         if rows != 0 && !self.app.state.no_wheel && matches!(self.app.pointer, Some((Kind::Dock | Kind::Island, ..))) {
             self.turn_volume(rows);
             return After::Nothing;
@@ -2766,13 +2905,15 @@ impl Glimt {
         self.app.own_lock = settings::own_lock(&self.folder);
         self.app.opens_text = settings::opens_text();
         self.app.starts = settings::starts();
-        if self.app.scenes.is_empty() {
+        if self.app.stills.is_empty() {
             self.load_pictures();
             let app = &mut self.app;
             app.gallery = (app.state.wallpaper.is_empty() && app.still_now.is_none() && app.picture_now.is_some()) as usize;
             app.stills = self.g.picture_from_bytes(wallpaper::STILL_SHEET, wallpaper::SHEET_SIZE.0, wallpaper::SHEET_SIZE.1).map(|sheet| (0..wallpaper::stills().len()).filter_map(|i| self.g.bitmap(&sheet.part((i % wallpaper::SHEET) as u32 * 240, (i / wallpaper::SHEET) as u32 * 135, 240, 135)).ok()).collect()).unwrap_or_default();
             app.show_chosen();
-            self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+            if self.app.scenes.is_empty() {
+                self.app.scenes = wallpaper::PICTURES.iter().filter_map(|picture| self.g.bitmap(&self.g.picture_from_bytes(picture, 376, 212).ok()?).ok()).collect();
+            }
         }
     }
 
@@ -2907,8 +3048,9 @@ impl Glimt {
                 step(now.panels != wanted.panels, Setting::Panels(wanted.panels));
                 step(now.style_all != wanted.style_all, Setting::StyleAll);
                 step(now.pace != wanted.pace, Setting::Pace(wanted.pace));
-                step(now.opening != wanted.opening, Setting::Opening(wanted.opening));
-                step(now.tap != wanted.tap, Setting::Tap(wanted.tap));
+                step(now.opening != wanted.opening && State::has(worn, "opening"), Setting::Opening(wanted.opening));
+                step(now.flight != wanted.flight && State::has(worn, "flight"), Setting::Flight(wanted.flight));
+                step(now.tap != wanted.tap && State::has(worn, "tap"), Setting::Tap(wanted.tap));
                 step(now.still != wanted.still, Setting::Still);
             }
             // Choosing a wide dock can move it to the bottom. Restore the saved edge last.
@@ -2939,6 +3081,7 @@ impl Glimt {
             state.match_style = wanted.match_style;
             (state.no_tiles, state.square, state.no_hover) = (wanted.no_tiles, wanted.square, wanted.no_hover);
             state.sizes = wanted.sizes;
+            state.widget_looks = wanted.widget_looks;
             state.locked = wanted.locked;
             if !wanted.wallpaper.is_empty() {
                 if let Some(tuning) = wanted.scene_looks.get(&wanted.wallpaper) {
@@ -3061,6 +3204,7 @@ impl Glimt {
             }
             Setting::Pace(pace) => state.pace = pace,
             Setting::Opening(opening) => state.opening = opening,
+            Setting::Flight(flight) => state.flight = flight,
             Setting::Tap(tap) => state.tap = tap,
             Setting::Watch => {
                 if self.app.watch_busy {
@@ -3128,8 +3272,15 @@ impl Glimt {
                 *day = (*day).min(logic::days_in_month(2024, *month));
                 self.stale(Kind::Countdown);
             }
-            Setting::Size(kind) => {
-                let size = (state.sizes.get(kind.name()).copied().unwrap_or(1) + 1) % 3;
+            Setting::WidgetLook(kind) => {
+                let look = (state.widget_looks.get(kind.name()).copied().unwrap_or(0) + 1) % view::WIDGET_LOOKS.len();
+                if look == 0 { state.widget_looks.remove(kind.name()) } else { state.widget_looks.insert(kind.name().into(), look) };
+                self.stale(kind);
+            }
+            Setting::Size(kind, larger) => {
+                let now = state.sizes.get(kind.name()).copied().unwrap_or(1);
+                let step = view::SIZE_LADDER.iter().position(|s| *s == now).unwrap_or(2);
+                let size = view::SIZE_LADDER[if larger { (step + 1).min(view::SIZE_LADDER.len() - 1) } else { step.saturating_sub(1) }];
                 if size == 1 { state.sizes.remove(kind.name()) } else { state.sizes.insert(kind.name().into(), size) };
                 self.rearrange = true; // the window gets its new size at the next second
                 self.stale(kind);
@@ -3220,6 +3371,11 @@ impl Glimt {
                     self.app.state.presets.push(saved);
                 }
             }
+            Setting::SharePreset(i) => {
+                let Some((name, worn)) = state.presets.get(i).cloned() else { return After::Nothing };
+                return After::SharePreset(self.surface(Kind::Settings).window, name, worn);
+            }
+            Setting::OpenPreset => return After::OpenPreset(self.surface(Kind::Settings).window),
             Setting::NamePreset(i) => {
                 self.named();
                 self.app.naming = Some((i, true));
@@ -3230,7 +3386,12 @@ impl Glimt {
             }
             Setting::DockSong => state.dock_song ^= true,
             Setting::GameLoad => state.game_load ^= true,
-            Setting::SkipAds => state.skip_ads ^= true,
+            Setting::SkipAds => {
+                state.skip_ads ^= true;
+                if !self.app.state.skip_ads {
+                    self.stop_skipping_ads();
+                }
+            }
             Setting::Tiles => {
                 state.tiles ^= true;
                 if self.app.state.tiles { self.windows_changed() } else { self.untile() }
@@ -3452,9 +3613,66 @@ impl Glimt {
                     _ = shell::set_sound(&sound);
                 }
             }
-            ads::Do::Restart => ads::restart(spotify().map(|s| s.program).unwrap_or_default()),
+            ads::Do::Restart => {
+                // Windows would remember the sound as off for the next Spotify, so it is on again before this one ends.
+                let sound = spotify();
+                if let Some(mut sound) = sound.clone() {
+                    sound.muted = false;
+                    _ = shell::set_sound(&sound);
+                }
+                ads::restart(sound.map(|s| s.program).unwrap_or_default());
+            }
             ads::Do::Play => _ = self.media.send(Some(media::Command::Toggle)),
             ads::Do::Nothing => {}
+        }
+    }
+
+    /// A desktop from a file, next to the user's own.
+    fn add_preset(&mut self, name: String, worn: String) -> After {
+        if self.app.state.presets.len() >= logic::PRESETS {
+            tell("Glimt", t("Ta bort ett sparat skrivbord först. Det får plats nio.").into());
+            return After::Nothing;
+        }
+        self.app.state.presets.push((name, worn));
+        self.unsaved = true;
+        self.stale(Kind::Settings);
+        self.draw();
+        After::Nothing
+    }
+
+    /// Asks GitHub once a day which Glimt is the newest, and tells in the island if it is newer than this one.
+    /// Nothing about the user is sent. Not asked at all while notices in the island are off.
+    fn look_for_update(&mut self) {
+        if cfg!(test) || self.app.state.no_news {
+            return;
+        }
+        let found = self.newer.lock().unwrap().take();
+        if let Some(tag) = found {
+            let mut notice = settings::Notice::own("Glimt", fill("Glimt {} finns", tag.trim_start_matches('v')));
+            notice.text = t("Klicka för att se vad som är nytt").into();
+            notice.target = format!("https://github.com/aminadim54-maker/glimt/releases/tag/{tag}");
+            self.peek(Some(notice));
+        }
+        if self.asked.is_some_and(|at| at.elapsed() < Duration::from_secs(24 * 3600)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        let newer = self.newer.clone();
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let Ok(answer) = std::process::Command::new("curl.exe").args(["-s", "-m", "15", "-H", "User-Agent: Glimt", "https://api.github.com/repos/aminadim54-maker/glimt/releases/latest"]).creation_flags(0x0800_0000).output() else { return };
+            let text = String::from_utf8_lossy(&answer.stdout);
+            if let Some(tag) = logic::tag_of(&text) && logic::is_newer(&tag, env!("CARGO_PKG_VERSION")) {
+                *newer.lock().unwrap() = Some(tag);
+            }
+        });
+    }
+
+    /// Gives Spotify its sound back if an ad had taken it, when ads are no longer skipped or Glimt ends.
+    fn stop_skipping_ads(&mut self) {
+        if self.ads.let_go() && let Some(mut sound) = shell::sounds().into_iter().find(|s| s.program.to_lowercase().ends_with(r"\spotify.exe")) {
+            sound.muted = false;
+            _ = shell::set_sound(&sound);
         }
     }
 
@@ -3581,6 +3799,10 @@ impl Glimt {
                 (Kind::Mixer | Kind::Notices | Kind::Tray, _) => ((dock_right - w).min(last - w).max(first), if edge == 1 { below_dock } else { (above_dock - h).max(area.top) }),
                 (Kind::Settings, Some((x, y))) => (x.min(area.right - w + shadow).max(area.left - shadow), y.min(area.bottom - h + shadow).max(area.top)),
                 (Kind::Clean | Kind::Settings | Kind::Ask, _) => (middle(w), ((area.top + area.bottom - h) / 2).max(area.top)),
+                (Kind::Menu, _) if self.app.ring.is_some() => {
+                    let (x, y) = self.menu_at;
+                    (((x - w / 2).min(area.right - w)).max(area.left), ((y - h / 2).min(area.bottom - h)).max(area.top))
+                }
                 (Kind::Menu, _) => {
                     let ((x, y), top) = (self.menu_at, (view::TOP * self.scale) as i32);
                     let y = if y + h - top > area.bottom { y - h + shadow } else { y - top };
@@ -3891,6 +4113,8 @@ impl Glimt {
             }
             Action::Screen => return After::Launch("ms-settings:display".into()),
             Action::Quiet => return After::Launch("ms-settings:notifications".into()),
+            Action::Ring => return self.open_ring(POINT { x: self.menu_at.0, y: self.menu_at.1 }),
+            Action::RingPick => return self.pick_ring(),
             Action::ReadScreen => {
                 if cfg!(test) {
                     return After::Nothing;
@@ -4035,7 +4259,8 @@ impl Glimt {
             Action::Item(i) => {
                 let place = self.place_of(Kind::Dock, action).filter(|_| self.animated() && !self.full_screen);
                 let Some(item) = self.app.items.get(i) else { return After::Nothing };
-                let front = unsafe { GetForegroundWindow() };
+                // Once all is minimised Windows may leave the keyboard with a minimised window, which is then not in front for the user.
+                let front = Some(unsafe { GetForegroundWindow() }).filter(|w| !unsafe { IsIconic(*w) }.as_bool()).unwrap_or_default();
                 let after = match item.windows[..] {
                     [] => {
                         let (launch, name) = (item.launch.clone(), item.name.clone());
@@ -4048,9 +4273,10 @@ impl Glimt {
                     [.., last] if item.windows.contains(&front) => After::Show(last), // the next window of the same program
                     [first, ..] => After::Show(first),
                 };
+                let (style, pace) = (self.app.state.flight, self.app.state.pace);
                 return match (after, place) {
-                    (After::Minimise(window), Some(icon)) => After::Fly(window, icon, false),
-                    (After::Show(window), Some(icon)) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, icon, true),
+                    (After::Minimise(window), Some(icon)) => After::Fly(window, icon, false, style, pace),
+                    (After::Show(window), Some(icon)) if unsafe { IsIconic(window) }.as_bool() => After::Fly(window, icon, true, style, pace),
                     (after, _) => after,
                 };
             }
@@ -4070,6 +4296,14 @@ impl Glimt {
                 self.draw();
                 return open.map_or(After::Launch(target), After::Show);
             }
+            Action::Boxed(b, i) => {
+                let Some(path) = self.app.boxes.get(b).and_then(|files| files.get(i)).map(|file| file.target.clone()) else { return After::Nothing };
+                self.app.pointer = None; // what opens comes over it, and Windows does not say that the pointer left
+                self.stale(Kind::Box(b));
+                self.draw();
+                return After::Launch(path);
+            }
+            Action::DesktopFolder => return sys::desktop_folders()[0].clone().map_or(After::Nothing, After::Launch),
             Action::Often(i) => {
                 let Some((target, name)) = self.app.often.get(i).map(|program| (program.target.clone(), program.name.clone())) else { return After::Nothing };
                 // The dock can know the same program by its shortcut, its file or its name; an open one comes forward instead of starting again.
@@ -4538,7 +4772,7 @@ mod tests {
         let mine = kept(g);
         g.wear(&legacy);
         assert_eq!(kept(g), mine);
-        set(g, &[Setting::Corners(0), Setting::StyleAll, Setting::Tap(2), Setting::Bin, Setting::Size(Kind::Month)]);
+        set(g, &[Setting::Corners(0), Setting::StyleAll, Setting::Tap(2), Setting::Bin, Setting::Size(Kind::Month, true)]);
         assert_ne!(g.app.worn(), saved);
         assert_eq!(g.app.state.presets[0].1, saved);
         set(g, &[Setting::Preset(0)]);
@@ -4743,9 +4977,11 @@ mod tests {
         (0..2).for_each(|_| _ = g.set(Setting::Bin));
         assert!(!g.app.state.no_bin);
         for kind in [Kind::Moon, Kind::Countdown, Kind::Buddy, Kind::Clock] {
-            (0..4).for_each(|_| _ = g.set(Setting::Size(kind)));
+            (0..6).for_each(|_| _ = g.set(Setting::Size(kind, true)));
+            _ = g.set(Setting::Size(kind, false));
+            (0..3).for_each(|_| _ = g.set(Setting::WidgetLook(kind)));
         }
-        assert!(g.app.state.sizes.values().all(|s| *s == 2) && (1..=12).contains(&g.app.state.countdown.0));
+        assert!(g.app.state.sizes.values().all(|s| *s == 2) && g.app.state.widget_looks.values().all(|l| *l == 3) && (1..=12).contains(&g.app.state.countdown.0));
         assert_eq!(g.app.state.cities, [0, 9, 2, 3]);
         assert!(logic::State::parse(&g.app.state.to_text()).cities == [0, 9, 2, 3] && !logic::State::parse(&g.app.state.to_text()).no_wheel);
         g.app.pointer = None;
@@ -4819,6 +5055,10 @@ mod tests {
             (make(WS_POPUP, (0, 0, screen.0, screen.1)), make(WS_OVERLAPPEDWINDOW, (100, 100, 500, 400)))
         };
         assert!(sys::fills_screen(game) && !sys::fills_screen(small));
+        let hidden = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
+        _ = unsafe { windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hidden, windows::Win32::Graphics::Dwm::DWMWA_CLOAK, &windows::core::BOOL(1) as *const _ as *const std::ffi::c_void, 4) };
+        assert!(!sys::fills_screen(hidden), "a hidden window over the whole screen, such as the touch keyboard of Windows, is no game");
+        _ = unsafe { DestroyWindow(hidden) };
         // With nothing in front the game stays while it is there, and the desktop comes back when it has ended.
         let ended = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, None, None).unwrap() };
         FRONT.set(ended);
